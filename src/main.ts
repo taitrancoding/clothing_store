@@ -7,6 +7,15 @@ import 'dotenv/config';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  console.log('kết nối thành công');
+
+  // Allow the Vite dev-server (port 5173) to call this API.
+  // In production, replace the origin with your actual domain.
+  app.enableCors({
+    origin: process.env.FRONTEND_URL || 'http://localhost:5173',
+    credentials: true,
+  });
+
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -21,6 +30,18 @@ async function bootstrap() {
     .setTitle('Clothing Store API')
     .setDescription('API documentation for the Clothing Store application')
     .setVersion('1.0')
+    .addBearerAuth(
+      {
+        type: 'http',
+        scheme: 'bearer',
+        bearerFormat: 'JWT',
+        name: 'JWT',
+        description:
+          'Nhập cái accesstoken của bạn vào dây ( không cần thêm cái bearer ở đầu) ',
+        in: 'header',
+      },
+      'access-token',
+    )
     .build();
 
   // setup swagger module
