@@ -93,3 +93,142 @@ enum AuthOtpPurpose {
   VERIFY_EMAIL
   RESET_PASSWORD
 }
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum VariantStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CatalogLookupStatus {
+  ACTIVE
+  INACTIVE
+}
+
+model Category {
+  id        String              @id @default(uuid())
+  name      String
+  slug      String              @unique
+  status    CatalogLookupStatus @default(ACTIVE)
+  sortOrder Int                 @default(0) @map("sort_order")
+  createdAt DateTime            @default(now()) @map("created_at")
+  updatedAt DateTime            @updatedAt @map("updated_at")
+
+  products Product[]
+
+  @@index([status])
+  @@map("categories")
+}
+
+model Brand {
+  id        String              @id @default(uuid())
+  name      String
+  slug      String              @unique
+  status    CatalogLookupStatus @default(ACTIVE)
+  sortOrder Int                 @default(0) @map("sort_order")
+  createdAt DateTime            @default(now()) @map("created_at")
+  updatedAt DateTime            @updatedAt @map("updated_at")
+
+  products Product[]
+
+  @@index([status])
+  @@map("brands")
+}
+
+model Size {
+  id        String              @id @default(uuid())
+  code      String              @unique
+  name      String
+  status    CatalogLookupStatus @default(ACTIVE)
+  sortOrder Int                 @default(0) @map("sort_order")
+  createdAt DateTime            @default(now()) @map("created_at")
+  updatedAt DateTime            @updatedAt @map("updated_at")
+
+  variants ProductVariant[]
+
+  @@index([status])
+  @@map("sizes")
+}
+
+model Color {
+  id        String              @id @default(uuid())
+  code      String              @unique
+  name      String
+  hexCode   String?             @map("hex_code")
+  status    CatalogLookupStatus @default(ACTIVE)
+  sortOrder Int                 @default(0) @map("sort_order")
+  createdAt DateTime            @default(now()) @map("created_at")
+  updatedAt DateTime            @updatedAt @map("updated_at")
+
+  variants ProductVariant[]
+
+  @@index([status])
+  @@map("colors")
+}
+
+model Product {
+  id          String        @id @default(uuid())
+  name        String
+  slug        String        @unique
+  description String?       @db.Text
+  status      ProductStatus @default(DRAFT)
+  categoryId  String        @map("category_id")
+  brandId     String        @map("brand_id")
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  category Category        @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brand    Brand           @relation(fields: [brandId], references: [id], onDelete: Restrict)
+  variants ProductVariant[]
+  images   ProductImage[]
+
+  @@index([status])
+  @@index([categoryId])
+  @@index([brandId])
+  @@map("products")
+}
+
+model ProductVariant {
+  id        String        @id @default(uuid())
+  productId String        @map("product_id")
+  sizeId    String        @map("size_id")
+  colorId   String        @map("color_id")
+  sku       String        @unique
+  /// Current catalog price in VND minor units (integer). Orders will snapshot this later.
+  price     Int
+  status    VariantStatus @default(ACTIVE)
+  createdAt DateTime      @default(now()) @map("created_at")
+  updatedAt DateTime      @updatedAt @map("updated_at")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  size    Size    @relation(fields: [sizeId], references: [id], onDelete: Restrict)
+  color   Color   @relation(fields: [colorId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, sizeId, colorId])
+  @@index([productId, status])
+  @@map("product_variants")
+}
+
+model ProductImage {
+  id          String   @id @default(uuid())
+  productId   String   @map("product_id")
+  url         String
+  alt         String?
+  sortOrder   Int      @default(0) @map("sort_order")
+  /// 1 = the single primary image for this product; null = not primary.
+  /// PostgreSQL UNIQUE allows multiple NULLs, so many non-primary rows can coexist.
+  primarySlot Int?     @map("primary_slot")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, primarySlot])
+  @@index([productId, sortOrder])
+  @@map("product_images")
+}
