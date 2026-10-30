@@ -1,0 +1,231 @@
+import {
+  Injectable,
+  BadRequestException,
+  NotFoundException,
+} from '@nestjs/common';
+import { PrismaService } from '../../prisma/prisma.service';
+import { CreateProductDto } from './dto/create-product.dto';
+import slugify from 'slugify';
+import { UpdateProductDto } from './dto/update-product.dto';
+
+@Injectable()
+export class ProductService {
+  // Inject prismaService vao de giao tiep voi db
+  constructor(private readonly prisma: PrismaService) {}
+
+  // 1 tạo product
+  async create(dto: CreateProductDto) {
+    // xử lý slug tự động và chống trùng lặp
+    const baseSlug = slugify(dto.name, {
+      lower: true,
+      strict: true,
+      locale: 'vi',
+    });
+    // kiểm tra slug đã có tồn tại chưa
+    let slug = baseSlug;
+    let existingProduct = await this.prisma.product.findUnique({
+      where: { slug },
+    });
+
+    // nếu trùng slug, cộng thêm 1 chuỗi nhẫu nhiên hoặc số đếm cở cuối để không bị unique constraint
+    let counter = 1;
+    while (existingProduct) {
+      slug = `${baseSlug}-${counter}`;
+      existingProduct = await this.prisma.product.findUnique({
+        where: { slug },
+      });
+      counter++;
+    }
+
+    // Dùng trasaction để lưu
+    // prisma.$transaction giúp gộp nhiều câu lênh SQL
+    const newProduct = await this.prisma.$transaction(async (tx) => {
+      // tạo sẳn phẩm chính
+      const product = await tx.product.create({
+        data: {
+          name: dto.name,
+          slug: slug,
+          description: dto.description,
+          categoryId: dto.categoryId,
+          brandId: dto.brandId,
+        },
+      });
+
+      // tạo danh sách variants
+      if (dto.variants && dto.variants.length > 0) {
+        // chuẩn bị dữ liệu mảng variants, gắn thêm productId vừa tạo vào từng item
+        const variantData = dto.variants.map((variant, index) => ({
+          productId: product.id,
+          sizeId: variant.sizeId,
+          colorId: variant.colorId,
+          price: variant.price,
+          // tự dộng sinh mã SKU độc lập để không bị lỗi thiếu trường bắt buộc
+          sku: `SKU-${product.id.slice(0, 6)}-${index}-${Date.now()}`,
+        }));
+
+        // dùng createMany để thêm nhiều variant tối ưu
+        await tx.productVariant.createMany({
+          data: variantData,
+        });
+      }
+
+      // Tạo danh sách hình ảnh
+      if (dto.images && dto.images.length > 0) {
+        const imageData = dto.images.map((image) => ({
+          productId: product.id,
+          url: image.url,
+          alt: image.alt,
+          sortOrder: image.sortOrder ?? 0,
+          primarySlot: image.primarySlot,
+        }));
+
+        await tx.productImage.createMany({
+          data: imageData,
+        });
+      }
+      return product;
+    });
+    return {
+      message: 'Tao sân phẩm thành công ',
+      data: newProduct,
+    };
+  }
+
+  // 2 tạo lấy danh sách product
+  async findAll(query: {
+    page?: number;
+    limit?: number;
+    categoryId?: string;
+    brandId?: string;
+  }) {
+    const page = Number(query.page) || 1;
+    const limit = Number(query.limit) || 10;
+    const skip = (page - 1) * limit;
+
+    const where: any = {};
+    if (query.categoryId) {
+      where.categoryId = query.categoryId;
+    }
+    if (query.brandId) {
+      where.brandId = query.brandId;
+    }
+    // chạy song song 2 câu lệnh: lấy dữ liệu và điếm tổng số lượng bản ghi
+    const [products, total] = await Promise.all([
+      this.prisma.product.findMany({
+        where,
+        skip,
+        take: limit,
+        include: {
+          category: true,
+          brand: true,
+          images: {
+            orderBy: { sortOrder: 'asc' },
+          },
+          variants: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.product.count({ where }),
+    ]);
+    return {
+      data: products,
+      meta: {
+        total,
+        page,
+        lastPage: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  // 3 láy product theo id
+  async findOne(id: string) {
+    const product = await this.prisma.product.findUnique({
+      where: { id },
+      include: {
+        category: true,
+        brand: true,
+        images: {
+          orderBy: { sortOrder: 'asc' },
+        },
+        variants: {
+          include: {
+            size: true,
+            color: true,
+          },
+        },
+      },
+    });
+    if (!product) {
+      throw new NotFoundException(`Không tìm thấy sản phẩm với ID: ${id}`);
+    }
+    return {
+      message: 'Lấy chi tiết sản phẩm thành công',
+      data: product,
+    };
+  }
+
+  // 4 cập nhật product
+  async update(id: string, dto: UpdateProductDto) {
+    const existing = await this?.findOne ? await this.findOne(id) : null;
+
+    let newSlug = baseSlug;
+    if (dto.name) {
+      const baseSlug = slugify(dto.name, {
+        lower: true,
+        strict: true,
+        locale: 'vi',
+      });
+    }
+
+    const updatedProduct = await this.prisma.$transaction(async (tx) => {
+      const product = await tx.product.update({
+        where: { id },
+        data: {
+          name: dto.name,
+          slug: newSlug,
+          description: dto.description,
+          categoryId: dto.categoryId,
+          brandId: dto.brandId,
+        },
+      });
+
+      if (dto.variants) {
+        await tx.productVariant.deleteMany({
+          where: { productId: id },
+        });
+
+        const variantData = dto.variants.map((v, index) => ({
+          productId: id,
+          sizeId: v.sizeId,
+          colorId: v.colorId,
+          price: v.price,
+          sku: `SKU-${id.slice(0, 4)}-${index}-${Date.now()}`,
+        }));
+        await tx.productVariant.createMany({
+          data: variantData,
+        });
+      }
+      return product;
+    });
+    return {
+      message: 'Cập nhật sản phẩm thành công',
+      data: updatedProduct,
+    };
+  }
+
+  // 5 xóa product
+  async remove(id: string) {
+    await this.findOne(id);
+
+    const archivedProduct = await this.prisma.product.update({
+      where: { id },
+      data: {
+        status: 'ARCHIVED',
+      },
+    });
+    return {
+      message: 'Đã chuyển sản phẩm vào trạng thái lưu trữ thành công (xóa mềm)',
+      data: archivedProduct,
+    };
+  }
+}
