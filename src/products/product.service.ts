@@ -1,8 +1,4 @@
-import {
-  Injectable,
-  BadRequestException,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import slugify from 'slugify';
@@ -13,7 +9,7 @@ export class ProductService {
   // Inject prismaService vao de giao tiep voi db
   constructor(private readonly prisma: PrismaService) {}
 
-  // 1 tạo product
+  // 1. Tạo product
   async create(dto: CreateProductDto) {
     // xử lý slug tự động và chống trùng lặp
     const baseSlug = slugify(dto.name, {
@@ -91,7 +87,7 @@ export class ProductService {
     };
   }
 
-  // 2 tạo lấy danh sách product
+  // 2. Lấy danh sách product
   async findAll(query: {
     page?: number;
     limit?: number;
@@ -123,7 +119,7 @@ export class ProductService {
           },
           variants: true,
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: { createdAt: 'desc' }, //sản phẩm mới tạo sẽ lên đầu
       }),
       this.prisma.product.count({ where }),
     ]);
@@ -166,18 +162,36 @@ export class ProductService {
 
   // 4 cập nhật product
   async update(id: string, dto: UpdateProductDto) {
-    const existing = await this?.findOne ? await this.findOne(id) : null;
+    await this.findOne(id);
 
-    let newSlug = baseSlug;
+    // xử lý tạo slug nếu tên sản phẩm thay đổi
+    let newSlug = undefined;
     if (dto.name) {
       const baseSlug = slugify(dto.name, {
         lower: true,
         strict: true,
         locale: 'vi',
       });
+
+      // kiểm tra trùng slug tương tự lúc tạo
+      let slug = baseSlug;
+      let checkSlug = await this.prisma.product.findFirst({
+        where: { slug, NOT: { id } },
+      });
+
+      let counter = 1;
+      while (checkSlug) {
+        slug = `${baseSlug}-${counter}`;
+        checkSlug = await this.prisma.product.findFirst({
+          where: { slug, NOT: { id } },
+        });
+        counter++;
+      }
+      newSlug = slug;
     }
 
     const updatedProduct = await this.prisma.$transaction(async (tx) => {
+      // cập nhật product
       const product = await tx.product.update({
         where: { id },
         data: {
@@ -217,6 +231,7 @@ export class ProductService {
   async remove(id: string) {
     await this.findOne(id);
 
+    // chuyển trạng thái sản phảm thành ARCHIVED thay vì delete
     const archivedProduct = await this.prisma.product.update({
       where: { id },
       data: {
