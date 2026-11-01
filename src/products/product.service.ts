@@ -93,6 +93,7 @@ export class ProductService {
     limit?: number;
     categoryId?: string;
     brandId?: string;
+    search?: string;
   }) {
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 10;
@@ -104,6 +105,13 @@ export class ProductService {
     }
     if (query.brandId) {
       where.brandId = query.brandId;
+    }
+
+    if (query.search) {
+      where.name = {
+        contains: query.search,
+        mode: 'insensitive',
+      };
     }
     // chạy song song 2 câu lệnh: lấy dữ liệu và điếm tổng số lượng bản ghi
     const [products, total] = await Promise.all([
@@ -164,7 +172,8 @@ export class ProductService {
   async update(id: string, dto: UpdateProductDto) {
     await this.findOne(id);
 
-    // xử lý tạo slug nếu tên sản phẩm thay đổi
+    // xử lý tạo slug nếu tên
+    // sản phẩm thay đổi
     let newSlug = undefined;
     if (dto.name) {
       const baseSlug = slugify(dto.name, {
@@ -204,20 +213,82 @@ export class ProductService {
       });
 
       if (dto.variants) {
+        // Lấy danh sách ID các biến thể mà Client gửi lên
+        const incomingVariantIds = dto.variants
+          .filter((v) => v.id)
+          .map((v) => v.id);
+
+        // 1. Xóa những biến thể cũ có trong DB nhưng không xuất hiện trong danh sách của Client
         await tx.productVariant.deleteMany({
-          where: { productId: id },
+          where: {
+            productId: id,
+            id: { notIn: incomingVariantIds },
+          },
         });
 
-        const variantData = dto.variants.map((v, index) => ({
-          productId: id,
-          sizeId: v.sizeId,
-          colorId: v.colorId,
-          price: v.price,
-          sku: `SKU-${id.slice(0, 4)}-${index}-${Date.now()}`,
-        }));
-        await tx.productVariant.createMany({
-          data: variantData,
+        // 2. Duyệt qua từng item để phân loại Update hay Create
+        for (const [index, v] of dto.variants.entries()) {
+          if (v.id) {
+            // Nếu có ID -> Cập nhật biến thể cũ đó
+            await tx.productVariant.update({
+              where: { id: v.id },
+              data: {
+                sizeId: v.sizeId,
+                colorId: v.colorId,
+                price: v.price,
+              },
+            });
+          } else {
+            // Nếu không có ID -> Tạo mới biến thể bổ sung
+            await tx.productVariant.create({
+              data: {
+                productId: id,
+                sizeId: v.sizeId!,
+                colorId: v.colorId!,
+                price: v.price!,
+                sku: `SKU-${id.slice(0, 4)}-new-${index}-${Date.now()}`,
+              },
+            });
+          }
+        }
+      }
+
+      // xử lý image
+      if (dto.images) {
+        const incomingImageIds = dto.images
+          .filter((img) => img.id)
+          .map((img) => img.id);
+
+        await tx.productImage.deleteMany({
+          where: {
+            productId: id,
+            id: { notIn: incomingImageIds },
+          },
         });
+
+        for (const [index, img] of dto.images.entries()) {
+          if (img.id) {
+            await tx.productImage.update({
+              where: { id: img.id },
+              data: {
+                url: img.url,
+                alt: img.alt,
+                sortOrder: img.sortOrder ?? index,
+                primarySlot: img.primarySlot,
+              },
+            });
+          } else {
+            await tx.productImage.create({
+              data: {
+                productId: id,
+                url: img.url!,
+                alt: img.alt,
+                sortOrder: img.sortOrder ?? index,
+                primarySlot: img.primarySlot,
+              },
+            });
+          }
+        }
       }
       return product;
     });
