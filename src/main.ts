@@ -42,6 +42,12 @@ async function bootstrap() {
       },
       'access-token',
     )
+    .addSecurity('bearer', {
+      type: 'http',
+      scheme: 'bearer',
+      bearerFormat: 'JWT',
+      description: 'Nhập JWT Token của bạn vào đây',
+    })
     .build();
 
   // setup swagger module
