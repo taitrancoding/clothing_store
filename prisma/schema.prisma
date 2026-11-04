@@ -25,6 +25,9 @@ model User {
   refreshTokens RefreshToken[]
   otps          AuthOtp[]
 
+  cart          Cart?
+  order         Order[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -178,6 +181,7 @@ model Product {
   name        String
   slug        String        @unique
   description String?       @db.Text
+  price       Float
   status      ProductStatus @default(DRAFT)
   categoryId  String        @map("category_id")
   brandId     String        @map("brand_id")
@@ -211,6 +215,9 @@ model ProductVariant {
   size    Size    @relation(fields: [sizeId], references: [id], onDelete: Restrict)
   color   Color   @relation(fields: [colorId], references: [id], onDelete: Restrict)
 
+  cartItems      CartItem[]
+  orderItems     OrderItem[]
+
   @@unique([productId, sizeId, colorId])
   @@index([productId, status])
   @@map("product_variants")
@@ -233,4 +240,78 @@ model ProductImage {
   @@unique([productId, primarySlot])
   @@index([productId, sortOrder])
   @@map("product_images")
+}
+
+model Cart {
+  id                String               @id @default(uuid())
+  userId            String               @unique //mỗi user chỉ có 1 giỏ hàng duy nhất
+  user              User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items             CartItem[]
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  @@map("carts")
+}
+
+model CartItem {
+  id                String               @id @default(uuid())
+  cartId            String
+  cart              Cart                 @relation(fields: [cartId], references: [id], onDelete:  Cascade )
+  productVariant    ProductVariant       @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
+  productVariantId  String               @map("product_variant_id")
+  quantity          Int                  @default(1)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  // Đảm bảo trong 1 giỏ hàng không bị trùng sản phẩm (nếu trùng thì tăng quantity)
+  @@unique([cartId, productVariantId])
+  @@map("cart_items")
+}
+
+
+enum OrderStatus {
+  PENDING
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+model Order {
+  id                 String             @id @default(uuid())
+  userId             String             @map("userId")
+  user               User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  totalPrice         Int                @map("total_price")
+  status             OrderStatus        @default(PENDING)
+
+  // Thông tin giao hàng snapshot tại thời điểm đặt đơn
+  receiverName       String             @map("receiver_name")
+  phone              String
+  shippingAddress    String             @map("shipping_address")
+
+  items              OrderItem[]
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                 String             @id @default(uuid())
+  orderId            String             @map("order_id")
+  order              Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  productVariantId   String             @map("product_variant_id")
+  productVariant     ProductVariant     @relation(fields: [productVariantId], references: [id], onDelete: Restrict)
+
+  quantity           Int
+  price              Int
+
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+
+  @@map("order_items")
 }
