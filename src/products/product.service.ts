@@ -41,9 +41,11 @@ export class ProductService {
         data: {
           name: dto.name,
           slug: slug,
+          price: dto.price,
           description: dto.description,
           categoryId: dto.categoryId,
           brandId: dto.brandId,
+          status: dto.status ?? 'ACTIVE',
         },
       });
 
