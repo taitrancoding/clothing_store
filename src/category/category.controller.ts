@@ -10,7 +10,7 @@ import {
   HttpCode,
   UseGuards,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiSecurity } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { CategoryService } from './category.service';
 import { CreateCategoryDto } from './dto/create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
@@ -24,8 +24,8 @@ export class CategoryController {
 
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN)
-  @ApiSecurity('bearer')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Tạo danh mục mới (Admin)' })
   @HttpCode(HttpStatus.CREATED)
   create(@Body() dto: CreateCategoryDto) {
@@ -46,8 +46,8 @@ export class CategoryController {
 
   @Patch(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN)
-  @ApiSecurity('bearer')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Cập nhât danh mục (Admin)' })
   update(@Param('id') id: string, @Body() dto: UpdateCategoryDto) {
     return this.categoryService.update(id, dto);
@@ -55,8 +55,8 @@ export class CategoryController {
 
   @Delete(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles(Role.ADMIN)
-  @ApiSecurity('bearer')
+  @Roles(Role.ADMIN, Role.MANAGER)
+  @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Xóa danh mục (Admin)' })
   remove(@Param('id') id: string) {
     return this.categoryService.remove(id);
