@@ -8,7 +8,9 @@ import {
   IsArray,
   ValidateNested,
   IsUUID,
+  IsEnum,
 } from 'class-validator';
+import { ProductStatus } from '../../../generated/prisma';
 
 export class CreateVariantDto {
   @IsUUID('4', { message: 'Mã sizeId phải là định dạng UUID hợp lệ' })
@@ -55,6 +57,10 @@ export class CreateProductDto {
   @IsOptional()
   description?: string;
 
+  @IsInt({ message: 'Giá sản phẩm phải là số nguyên' })
+  @Min(0, { message: 'Giá sản phẩm không được nhỏ hơn 0' })
+  price: number;
+
   @IsUUID('4', { message: 'categrogyId phải là định dạng UUID hợp lệ' })
   @IsNotEmpty({ message: 'Danh mục sản phẩm không được để trống' })
   categoryId: string;
@@ -75,4 +81,11 @@ export class CreateProductDto {
   @Type(() => CreateProductImageDto)
   @IsOptional()
   images?: CreateProductImageDto[];
+
+  @IsEnum(ProductStatus, {
+    message:
+      'Trạng thái sản phẩm không hợp lệ (phải là: DRAFT, ACTIVE, hoặc ARCHIVED)',
+  })
+  @IsNotEmpty({ message: 'Trạng thái sản phẩm không được để trống' })
+  status: ProductStatus;
 }
