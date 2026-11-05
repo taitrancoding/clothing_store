@@ -32,7 +32,7 @@ export class BrandController {
     return this.brandService.findAll();
   }
 
-  @Get()
+  @Get(':id')
   @ApiOperation({ summary: 'Lấy chi tiết thương hiệu theo ID' })
   findOne(@Param('id') id: string) {
     return this.brandService.findOne(id);
