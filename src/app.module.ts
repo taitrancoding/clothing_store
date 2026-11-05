@@ -8,6 +8,9 @@ import { redisStore } from 'cache-manager-redis-yet';
 import { ProductModule } from './products/product.module';
 import { CategoryModule } from './category/category.module';
 import { BrandModule } from './brand/brand.module';
+import { CartModule } from './cart/cart.module';
+import { OrderModule } from './order/order.module';
+import { AddressModule } from './address/address.module';
 
 @Module({
   imports: [
@@ -28,6 +31,9 @@ import { BrandModule } from './brand/brand.module';
     ProductModule,
     CategoryModule,
     BrandModule,
+    CartModule,
+    OrderModule,
+    AddressModule,
   ],
   controllers: [AppController],
   providers: [AppService],
