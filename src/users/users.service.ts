@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -11,6 +10,7 @@ import { QueryUsersDto } from './dto/query-users.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { Actor, isStaff } from './identity/actor';
 import { USER_PUBLIC_SELECT } from './user.constants';
+import { handlePrismaError } from '../../prisma/prisma-error.util';
 
 @Injectable()
 export class UsersService {
@@ -63,26 +63,30 @@ export class UsersService {
       ];
     }
 
-    const [items, total] = await Promise.all([
-      this.prisma.user.findMany({
-        where,
-        select: USER_PUBLIC_SELECT,
-        orderBy: { [sortBy]: sortOrder },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      this.prisma.user.count({ where }),
-    ]);
+    try {
+      const [items, total] = await Promise.all([
+        this.prisma.user.findMany({
+          where,
+          select: USER_PUBLIC_SELECT,
+          orderBy: { [sortBy]: sortOrder },
+          skip: (page - 1) * limit,
+          take: limit,
+        }),
+        this.prisma.user.count({ where }),
+      ]);
 
-    return {
-      items,
-      meta: {
-        page,
-        limit,
-        total,
-        totalPages: Math.ceil(total / limit) || 0,
-      },
-    };
+      return {
+        items,
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit) || 0,
+        },
+      };
+    } catch (error) {
+      handlePrismaError(error);
+    }
   }
 
   async updateProfile(actor: Actor, userId: string, dto: UpdateProfileDto) {
@@ -97,7 +101,8 @@ export class UsersService {
         select: USER_PUBLIC_SELECT,
       });
     } catch (error) {
-      this.rethrowPrisma(error);
+      if (error instanceof NotFoundException) throw error;
+      handlePrismaError(error);
     }
   }
 
@@ -105,11 +110,16 @@ export class UsersService {
     this.assertStaff(actor);
     await this.findById(userId);
 
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: { status },
-      select: USER_PUBLIC_SELECT,
-    });
+    try {
+      return await this.prisma.user.update({
+        where: { id: userId },
+        data: { status },
+        select: USER_PUBLIC_SELECT,
+      });
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      handlePrismaError(error);
+    }
   }
 
   private toProfileUpdateData(dto: UpdateProfileDto): Prisma.UserUpdateInput {
@@ -139,20 +149,5 @@ export class UsersService {
     if (!isStaff(actor)) {
       throw new ForbiddenException('Staff role required');
     }
-  }
-
-  private rethrowPrisma(error: unknown): never {
-    if (error instanceof Prisma.PrismaClientKnownRequestError) {
-      if (error.code === 'P2002') {
-        const target = Array.isArray(error.meta?.target)
-          ? error.meta.target.join(', ')
-          : 'field';
-        throw new ConflictException(`Unique constraint failed on ${target}`);
-      }
-      if (error.code === 'P2025') {
-        throw new NotFoundException('Record not found');
-      }
-    }
-    throw error;
   }
 }
