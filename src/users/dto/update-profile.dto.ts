@@ -3,6 +3,7 @@ import {
   IsEmail,
   IsOptional,
   IsString,
+  IsUrl,
   Matches,
   MaxLength,
 } from 'class-validator';
@@ -27,4 +28,9 @@ export class UpdateProfileDto {
     message: 'phone must be 8-20 characters using digits and +()- only',
   })
   phone?: string;
+
+  @IsString()
+  @IsOptional()
+  @IsUrl({}, { message: 'Avatar phải là một đường dẫn URL hợp lệ' })
+  avatar?: string;
 }

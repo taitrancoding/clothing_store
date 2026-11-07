@@ -18,6 +18,7 @@ model User {
   passwordHash    String     @map("password_hash")
   fullName        String?
   phone           String?
+  avatar          String?
   status          UserStatus @default(ACTIVE)
   emailVerifiedAt DateTime?  @map("email_verified_at")
 
@@ -138,6 +139,7 @@ model Category {
 model Brand {
   id        String              @id @default(uuid())
   name      String
+  logo      String?
   slug      String              @unique
   description    String?
   status    CatalogLookupStatus @default(ACTIVE)

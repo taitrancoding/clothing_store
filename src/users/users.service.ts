@@ -127,6 +127,7 @@ export class UsersService {
     if (dto.email !== undefined) data.email = dto.email;
     if (dto.fullName !== undefined) data.fullName = dto.fullName;
     if (dto.phone !== undefined) data.phone = dto.phone;
+    if (dto.avatar !== undefined) data.avatar = dto.avatar;
 
     if (Object.keys(data).length === 0) {
       throw new BadRequestException(

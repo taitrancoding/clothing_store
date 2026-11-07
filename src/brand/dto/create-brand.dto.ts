@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, IsUrl } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateBrandDto {
@@ -14,4 +14,9 @@ export class CreateBrandDto {
   @IsOptional()
   @IsString()
   description: string;
+
+  @IsString()
+  @IsOptional()
+  @IsUrl({}, { message: 'Logo phải là một đường đẫn URL hợp lệ' })
+  logo?: string;
 }

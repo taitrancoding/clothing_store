@@ -31,6 +31,7 @@ export class BrandService {
           name: dto.name,
           slug,
           description: dto.description,
+          logo: dto.logo,
         },
       });
       return { message: 'Tạo thương hiệu thành công', data: brand };
@@ -103,6 +104,7 @@ export class BrandService {
           name: dto.name,
           slug: newSlug,
           description: dto.desciption,
+          logo: dto.logo,
         },
       });
       return { message: 'Cập nhật thương hiệu thành công', data: updated };
