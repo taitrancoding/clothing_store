@@ -22,6 +22,7 @@ model User {
   status          UserStatus @default(ACTIVE)
   emailVerifiedAt DateTime?  @map("email_verified_at")
 
+  shop            Shop?
   addresses     Address[]
   refreshTokens RefreshToken[]
   otps          AuthOtp[]
@@ -97,6 +98,7 @@ enum UserRole {
   ADMIN
   USER
   MANAGER
+  SELLER
 }
 
 enum AuthOtpPurpose {
@@ -186,6 +188,9 @@ model Color {
 
 model Product {
   id          String        @id @default(uuid())
+  shopId      String        @map("shop_id")
+  shop        Shop          @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
   name        String
   slug        String        @unique
   description String?       @db.Text
@@ -204,6 +209,7 @@ model Product {
   @@index([status])
   @@index([categoryId])
   @@index([brandId])
+  @@index([shopId])
   @@map("products")
 }
 
@@ -322,4 +328,31 @@ model OrderItem {
 
 
   @@map("order_items")
+}
+
+enum ShopStatus {
+  PENDING
+  ACTIVE
+  BANNED
+}
+
+model Shop {
+  id                 String                   @id @default(uuid())
+  userId             String                   @unique @map("user_id")
+  user               User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name               String                   @unique
+  slug               String                   @unique
+  logo               String?
+  description        String?                  @db.Text
+  status             ShopStatus               @default(ACTIVE)
+  
+  products           Product[]
+
+  createdAt          DateTime                 @default(now()) @map("created_at")
+  updatedAt          DateTime                 @updatedAt @map("updated_at")
+
+
+  @@index([status])
+  @@map("shops")
 }
