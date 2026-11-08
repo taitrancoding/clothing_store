@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import slugify from 'slugify';
@@ -11,7 +15,7 @@ export class ProductService {
   constructor(private readonly prisma: PrismaService) {}
 
   // 1. Tạo product
-  async create(dto: CreateProductDto) {
+  async create(userId: string, dto: CreateProductDto) {
     try {
       // xử lý slug tự động và chống trùng lặp
       const baseSlug = slugify(dto.name, {
@@ -24,6 +28,16 @@ export class ProductService {
       let existingProduct = await this.prisma.product.findUnique({
         where: { slug },
       });
+
+      const shop = await this.prisma.shop.findUnique({
+        where: { userId },
+      });
+
+      if (!shop || shop.status !== 'ACTIVE') {
+        throw new ForbiddenException(
+          'Bạn cần sở hữu một cửa hàng đã kích hoạt để đăng bán sản phẩm',
+        );
+      }
 
       // nếu trùng slug, cộng thêm 1 chuỗi nhẫu nhiên hoặc số đếm cở cuối để không bị unique constraint
       let counter = 1;
@@ -43,6 +57,7 @@ export class ProductService {
           data: {
             name: dto.name,
             slug: slug,
+            shopId: shop.id,
             price: dto.price,
             description: dto.description,
             categoryId: dto.categoryId,

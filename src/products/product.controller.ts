@@ -15,6 +15,8 @@ import { ProductService } from '../products/product.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { Roles, Role } from '../auth/decorators/roles.decorator';
+import { CurrentActor } from '../users/identity/current-actor.decorator';
+import { Actor } from '../users/identity/actor';
 
 @ApiTags('Products')
 @Controller('products')
@@ -26,8 +28,11 @@ export class ProductController {
   @Roles(Role.ADMIN, Role.MANAGER)
   @ApiOperation({ summary: 'Tạo sản phẩm mới' })
   @HttpCode(HttpStatus.CREATED)
-  create(@Body() createProductDto: CreateProductDto) {
-    return this.productService.create(createProductDto);
+  create(
+    @CurrentActor() actor: Actor,
+    @Body() createProductDto: CreateProductDto,
+  ) {
+    return this.productService.create(actor.id, createProductDto);
   }
 
   @Get()
