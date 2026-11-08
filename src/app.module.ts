@@ -11,6 +11,7 @@ import { BrandModule } from './brand/brand.module';
 import { CartModule } from './cart/cart.module';
 import { OrderModule } from './order/order.module';
 import { AddressModule } from './address/address.module';
+import { ShopModule } from './shop/shop.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { AddressModule } from './address/address.module';
     CartModule,
     OrderModule,
     AddressModule,
+    ShopModule,
   ],
   controllers: [AppController],
   providers: [AppService],
