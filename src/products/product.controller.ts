@@ -25,7 +25,7 @@ export class ProductController {
 
   @Post()
   @ApiBearerAuth('access-token')
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SELLER)
   @ApiOperation({ summary: 'Tạo sản phẩm mới' })
   @HttpCode(HttpStatus.CREATED)
   create(
@@ -58,18 +58,22 @@ export class ProductController {
   }
 
   @Patch(':id')
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SELLER)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Cập nhật sản phẩm' })
-  update(@Param('id') id: string, @Body() updateProductDto: UpdateProductDto) {
-    return this.productService.update(id, updateProductDto);
+  update(
+    @CurrentActor() actor: Actor,
+    @Param('id') id: string,
+    @Body() updateProductDto: UpdateProductDto,
+  ) {
+    return this.productService.update(actor.id, id, updateProductDto);
   }
 
   @Delete(':id')
-  @Roles(Role.ADMIN, Role.MANAGER)
+  @Roles(Role.ADMIN, Role.MANAGER, Role.SELLER)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Xóa mềm sản phẩm (Đổi trạng thái ARCHIVED' })
-  remove(@Param('id') id: string) {
-    return this.productService.remove(id);
+  remove(@CurrentActor() actor: Actor, @Param('id') id: string) {
+    return this.productService.remove(actor.id, id);
   }
 }
