@@ -4,6 +4,7 @@ export enum Role {
   ADMIN = 'ADMIN',
   MANAGER = 'MANAGER',
   USER = 'USER',
+  SELLER = 'SELLER',
 }
 
 export const ROLES_KEY = 'roles';
