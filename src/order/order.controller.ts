@@ -6,6 +6,7 @@ import {
   Post,
   Param,
   UseGuards,
+  Query,
 } from '@nestjs/common';
 import { OrderService } from './order.service';
 import { CreateOrderDto } from '../order/dto/create-order.dto';
@@ -40,6 +41,19 @@ export class OrderController {
   @ApiOperation({ summary: 'Xem chi tiết đơn hàng theo ID' })
   getOrderById(@CurrentActor() actor: Actor, @Param('id') id: string) {
     return this.orderService.getOrderById(id, actor.id, actor.roles);
+  }
+
+  @Get('shop/orders')
+  @Roles(Role.ADMIN, Role.SELLER)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Xem danh sách đơn hàng thuộc cửa hàng của seller' })
+  getShopOrders(
+    @CurrentActor() actor: Actor,
+    @Query('page') page?: number,
+    @Query('limit') limit?: number,
+    @Query('status') status?: string,
+  ) {
+    return this.orderService.getShopOrders(actor.id, { page, limit, status });
   }
 
   @Patch(':id/status')

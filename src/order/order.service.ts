@@ -2,6 +2,7 @@ import {
   Injectable,
   BadRequestException,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto } from './dto/update-order.dto';
@@ -107,6 +108,84 @@ export class OrderService {
       },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  async getShopOrders(
+    userId: string,
+    query: { page?: number; limit?: number; status?: string },
+  ) {
+    const page = Number(query.page) || 1;
+    const limit = Number(query.limit) || 10;
+    const skip = (page - 1) * limit;
+
+    // 1. Kiểm tra xem user này có shop không và shop đã active chưa
+    const shop = await this.prisma.shop.findUnique({
+      where: { userId },
+    });
+
+    if (!shop || shop.status !== 'ACTIVE') {
+      throw new ForbiddenException(
+        'Bạn cần sở hữu một cửa hàng đã kích hoạt để xem đơn hàng',
+      );
+    }
+
+    // 2. Chỉ lọc những OrderItem chứa sản phẩm thuộc về shopId của người bán này
+    const where: any = {
+      productVariant: {
+        product: {
+          shopId: shop.id,
+        },
+      },
+    };
+
+    if (query.status) {
+      where.order = { status: query.status };
+    }
+
+    try {
+      const [orderItems, total] = await Promise.all([
+        this.prisma.orderItem.findMany({
+          where,
+          skip,
+          take: limit,
+          include: {
+            order: {
+              include: {
+                user: {
+                  select: {
+                    id: true,
+                    email: true,
+                    fullName: true,
+                    phone: true,
+                  },
+                },
+              },
+            },
+            productVariant: {
+              include: {
+                product: { select: { id: true, name: true, shopId: true } },
+                color: true,
+                size: true,
+              },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.orderItem.count({ where }),
+      ]);
+
+      return {
+        message: 'Lấy danh sách đơn hàng của cửa hàng thành công',
+        data: orderItems,
+        meta: {
+          total,
+          page,
+          lastPage: Math.ceil(total / limit),
+        },
+      };
+    } catch (error) {
+      handlePrismaError(error);
+    }
   }
 
   async getOrderById(orderId: string, userId: string, roles: string[]) {
