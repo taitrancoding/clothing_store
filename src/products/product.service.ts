@@ -200,13 +200,35 @@ export class ProductService {
     }
   }
 
+  // Hàm phụ trợ kiểm tra xem user có quyền sở hữu sản phẩm này không
+  private async verifyProductOwnership(userId: string, productId: string) {
+    const product = await this.prisma.product.findUnique({
+      where: { id: productId },
+      include: { shop: true },
+    });
+
+    if (!product) {
+      throw new NotFoundException(
+        `Không tìm thấy sản phẩm với ID: ${productId}`,
+      );
+    }
+
+    // Nếu user là chủ shop sở hữu sản phẩm thì hợp lệ
+    if (product.shop.userId !== userId) {
+      throw new ForbiddenException(
+        'Bạn không có quyền chỉnh sửa sản phẩm của cửa hàng khác',
+      );
+    }
+
+    return product;
+  }
+
   // 4 cập nhật product
-  async update(id: string, dto: UpdateProductDto) {
-    await this.findOne(id);
+  async update(userId: string, productId: string, dto: UpdateProductDto) {
+    // Kiểm tra quyền sở hữu trước khi cho phép sửa
+    await this.verifyProductOwnership(userId, productId);
 
     try {
-      // xử lý tạo slug nếu tên
-      // sản phẩm thay đổi
       let newSlug = undefined;
       if (dto.name) {
         const baseSlug = slugify(dto.name, {
@@ -215,17 +237,16 @@ export class ProductService {
           locale: 'vi',
         });
 
-        // kiểm tra trùng slug tương tự lúc tạo
         let slug = baseSlug;
         let checkSlug = await this.prisma.product.findFirst({
-          where: { slug, NOT: { id } },
+          where: { slug, NOT: { id: productId } },
         });
 
         let counter = 1;
         while (checkSlug) {
           slug = `${baseSlug}-${counter}`;
           checkSlug = await this.prisma.product.findFirst({
-            where: { slug, NOT: { id } },
+            where: { slug, NOT: { id: productId } },
           });
           counter++;
         }
@@ -233,9 +254,8 @@ export class ProductService {
       }
 
       const updatedProduct = await this.prisma.$transaction(async (tx) => {
-        // cập nhật product
         const product = await tx.product.update({
-          where: { id },
+          where: { id: productId },
           data: {
             name: dto.name,
             slug: newSlug,
@@ -246,23 +266,19 @@ export class ProductService {
         });
 
         if (dto.variants) {
-          // Lấy danh sách ID các biến thể mà Client gửi lên
           const incomingVariantIds = dto.variants
             .filter((v) => v.id)
             .map((v) => v.id);
 
-          // 1. Xóa những biến thể cũ có trong DB nhưng không xuất hiện trong danh sách của Client
           await tx.productVariant.deleteMany({
             where: {
-              productId: id,
+              productId,
               id: { notIn: incomingVariantIds },
             },
           });
 
-          // 2. Duyệt qua từng item để phân loại Update hay Create
           for (const [index, v] of dto.variants.entries()) {
             if (v.id) {
-              // Nếu có ID -> Cập nhật biến thể cũ đó
               await tx.productVariant.update({
                 where: { id: v.id },
                 data: {
@@ -272,21 +288,19 @@ export class ProductService {
                 },
               });
             } else {
-              // Nếu không có ID -> Tạo mới biến thể bổ sung
               await tx.productVariant.create({
                 data: {
-                  productId: id,
+                  productId,
                   sizeId: v.sizeId!,
                   colorId: v.colorId!,
                   price: v.price!,
-                  sku: `SKU-${id.slice(0, 4)}-new-${index}-${Date.now()}`,
+                  sku: `SKU-${productId.slice(0, 4)}-new-${index}-${Date.now()}`,
                 },
               });
             }
           }
         }
 
-        // xử lý image
         if (dto.images) {
           const incomingImageIds = dto.images
             .filter((img) => img.id)
@@ -294,7 +308,7 @@ export class ProductService {
 
           await tx.productImage.deleteMany({
             where: {
-              productId: id,
+              productId,
               id: { notIn: incomingImageIds },
             },
           });
@@ -313,7 +327,7 @@ export class ProductService {
             } else {
               await tx.productImage.create({
                 data: {
-                  productId: id,
+                  productId,
                   url: img.url!,
                   alt: img.alt,
                   sortOrder: img.sortOrder ?? index,
@@ -325,24 +339,29 @@ export class ProductService {
         }
         return product;
       });
+
       return {
         message: 'Cập nhật sản phẩm thành công',
         data: updatedProduct,
       };
     } catch (error) {
-      if (error instanceof NotFoundException) throw error;
+      if (
+        error instanceof NotFoundException ||
+        error instanceof ForbiddenException
+      )
+        throw error;
       handlePrismaError(error);
     }
   }
 
   // 5 xóa product
-  async remove(id: string) {
-    await this.findOne(id);
+  async remove(id: string, productId: string) {
+    await this.verifyProductOwnership(id, productId);
 
     try {
       // chuyển trạng thái sản phảm thành ARCHIVED thay vì delete
       const archivedProduct = await this.prisma.product.update({
-        where: { id },
+        where: { id: productId },
         data: {
           status: 'ARCHIVED',
         },
