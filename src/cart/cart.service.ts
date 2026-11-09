@@ -37,7 +37,15 @@ export class CartService {
             productVariant: {
               include: {
                 product: {
-                  select: { id: true, name: true, price: true, slug: true },
+                  select: {
+                    id: true,
+                    name: true,
+                    price: true,
+                    slug: true,
+                    shop: {
+                      select: { id: true, name: true, slug: true, logo: true },
+                    },
+                  },
                 },
                 color: { select: { id: true, name: true, hexCode: true } },
                 size: { select: { id: true, name: true, code: true } },
