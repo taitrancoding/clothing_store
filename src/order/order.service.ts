@@ -29,7 +29,13 @@ export class OrderService {
         include: {
           items: {
             include: {
-              productVariant: true,
+              productVariant: {
+                include: {
+                  product: {
+                    select: { id: true, name: true, shopId: true },
+                  },
+                },
+              },
             },
           },
         },
@@ -40,47 +46,72 @@ export class OrderService {
           'Giỏ hàng của bạn đang trống, không thể đặt hàng',
         );
       }
-      // Tính tổng đơn hàng
-      const totalPrice = cart.items.reduce(
-        (sum, item) => sum + item.productVariant.price * item.quantity,
-        0,
-      );
 
-      const order = await tx.order.create({
-        data: {
-          userId,
-          totalPrice,
-          receiverName: dto.receiverName,
-          phone: dto.phone,
-          shippingAddress: dto.shippingAddress,
-          status: OrderStatus.PENDING,
-          items: {
-            create: cart.items.map((item) => ({
-              productVariantId: item.productVariantId,
-              quantity: item.quantity,
-              price: item.productVariant.price,
-            })),
+      const itemsByShop = new Map<string, typeof cart.items>();
+      for (const item of cart.items) {
+        const shopId = item.productVariant.product.shopId;
+        if (!itemsByShop.has(shopId)) {
+          itemsByShop.set(shopId, []);
+        }
+        itemsByShop.get(shopId).push(item);
+      }
+
+      const createdOrders = [];
+
+      for (const items of itemsByShop.values()) {
+        let shopTotalPrice = 0;
+        const orderItemsData = [];
+
+        for (const cartItem of items) {
+          const variant = cartItem.productVariant;
+          const itemTotal = variant.price * cartItem.quantity;
+          shopTotalPrice += itemTotal;
+
+          orderItemsData.push({
+            productVariantId: variant.id,
+            quantity: cartItem.quantity,
+            price: variant.price,
+          });
+        }
+        const order = await tx.order.create({
+          data: {
+            userId,
+            totalPrice: shopTotalPrice,
+            receiverName: dto.receiverName,
+            phone: dto.phone,
+            shippingAddress: dto.shippingAddress,
+            status: OrderStatus.PENDING,
+            items: {
+              create: orderItemsData,
+            },
           },
-        },
-        include: {
-          items: {
-            include: {
-              productVariant: {
-                include: {
-                  product: { select: { name: true } },
-                  color: true,
-                  size: true,
+          include: {
+            items: {
+              include: {
+                productVariant: {
+                  include: {
+                    product: { select: { name: true, shopId: true } },
+                    color: true,
+                    size: true,
+                  },
                 },
               },
             },
           },
-        },
-      });
+        });
+        createdOrders.push(order);
+      }
       // Xóa giỏ hàng khi đặt hàng thành công
       await tx.cartItem.deleteMany({
         where: { cartId: cart.id },
       });
-      return order;
+      return {
+        message: 'Đặt hàng thành công',
+        data: {
+          totalOrdersCreated: createdOrders.length,
+          orders: createdOrders,
+        },
+      };
     });
   }
 

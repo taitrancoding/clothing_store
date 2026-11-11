@@ -63,4 +63,12 @@ export class OrderController {
   updateStatus(@Param('id') id: string, @Body() dto: UpdateOrderDto) {
     return this.orderService.updateStatus(id, dto);
   }
+
+  @Post('checkout')
+  @ApiOperation({
+    summary: 'Thanh toán giỏ hàng (tự động tách đơn theo từng shop',
+  })
+  checkout(@CurrentActor() actor: Actor, @Body() dto: CreateOrderDto) {
+    return this.orderService.createOrder(actor.id, dto);
+  }
 }
