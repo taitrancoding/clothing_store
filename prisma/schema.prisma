@@ -308,6 +308,8 @@ model Order {
   createdAt          DateTime           @default(now()) @map("created_at")
   updatedAt          DateTime           @updatedAt @map("updated_at")
 
+  payment            Payment?
+
   @@index([userId])
   @@map("orders")
 }
@@ -355,4 +357,31 @@ model Shop {
 
   @@index([status])
   @@map("shops")
+}
+
+enum PaymentMethod {
+  COD
+  BANK_TRANSFER
+  VNPAY
+  MOMO
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+model Payment {
+  id                   String                           @id @default(uuid())
+  orderId              String                           @unique
+  order                Order                            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  amount               Float
+  method               PaymentMethod                    @default(BANK_TRANSFER)
+  status               PaymentStatus                    @default(PENDING)
+  transactionNo        String?
+  qrCodeUrl            String?
+  createdAt            DateTime                         @default(now())
+  updatedAt            DateTime                         @updatedAt
 }
