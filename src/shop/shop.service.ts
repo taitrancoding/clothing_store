@@ -8,6 +8,7 @@ import { CreateShopDto } from './dto/create-shop.dto';
 import { UpdateShopDto } from './dto/update-shop.dto';
 import slugify from 'slugify';
 import { handlePrismaError } from '../../prisma/prisma-error.util';
+import { ShopStatus } from '../../generated/prisma';
 
 @Injectable()
 export class ShopService {
@@ -50,7 +51,7 @@ export class ShopService {
             slug,
             description: dto.description,
             logo: dto.logo,
-            status: 'ACTIVE', // Mặc định kích hoạt hoặc PENDING tùy bạn chọn
+            status: 'ACTIVE',
           },
         });
 
@@ -152,5 +153,22 @@ export class ShopService {
       if (error instanceof NotFoundException) throw error;
       handlePrismaError(error);
     }
+  }
+
+  async adminUpdateShopStatus(shopId: string, status: ShopStatus) {
+    const shop = await this.prisma.shop.findUnique({ where: { id: shopId } });
+    if (!shop) {
+      throw new NotFoundException('Không tìm thấy cửa hàng');
+    }
+
+    const updated = await this.prisma.shop.update({
+      where: { id: shopId },
+      data: { status },
+    });
+
+    return {
+      message: `Đã cập nhật trạng thái cửa hàng thành ${status}`,
+      data: updated,
+    };
   }
 }
