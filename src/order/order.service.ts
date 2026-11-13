@@ -9,6 +9,7 @@ import { UpdateOrderDto } from './dto/update-order.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrderStatus } from '../../generated/prisma';
 import { Prisma } from '../../generated/prisma';
+import { RedisService } from '../redis/redis.service';
 import {
   isRetryablePrismaError,
   handlePrismaError,
@@ -18,101 +19,175 @@ type TxClient = Prisma.TransactionClient;
 
 @Injectable()
 export class OrderService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private redisService: RedisService,
+  ) {}
 
   // Tạo đơn hàng từ giỏ hiện tại
   async createOrder(userId: string, dto: CreateOrderDto) {
-    return this.withOrderLock(userId, async (tx) => {
-      // kiểm tra giỏ hàng
-      const cart = await tx.cart.findUnique({
-        where: { userId },
-        include: {
-          items: {
-            include: {
-              productVariant: {
-                include: {
-                  product: {
-                    select: { id: true, name: true, shopId: true },
-                  },
+    const redisClient = this.redisService.getClient();
+
+    // kiểm tra giỏ hàng
+    const cart = await this.prisma.cart.findUnique({
+      where: { userId },
+      include: {
+        items: {
+          include: {
+            productVariant: {
+              include: {
+                product: {
+                  select: { id: true, name: true, shopId: true },
                 },
               },
             },
           },
         },
-      });
+      },
+    });
 
-      if (!cart || cart.items.length == 0) {
-        throw new BadRequestException(
-          'Giỏ hàng của bạn đang trống, không thể đặt hàng',
+    if (!cart || cart.items.length == 0) {
+      throw new BadRequestException(
+        'Giỏ hàng của bạn đang trống, không thể đặt hàng',
+      );
+    }
+
+    // pre-check và trừ tạm thời trên redis
+    const processedRedisItems: { variantId: string; quantity: number }[] = [];
+
+    try {
+      for (const cartItem of cart.items) {
+        const variantId = cartItem.productVariantId;
+        const quantity = cartItem.quantity;
+
+        const remainingStock = await redisClient.decrby(
+          `product:stock:${variantId}`,
+          quantity,
+        );
+
+        if (remainingStock < 0) {
+          // Nếu trên Redis bị âm kho, hoàn trả lại các mục đã trừ trước đó (Rollback Redis)
+          await redisClient.incrby(`product:stock:${variantId}`, quantity);
+          for (const pItem of processedRedisItems) {
+            await redisClient.incrby(
+              `product:stock:${pItem.variantId}`,
+              pItem.quantity,
+            );
+          }
+          throw new BadRequestException(
+            `Sản phẩm "${cartItem.productVariant.product.name}" hiện đã hết hàng`,
+          );
+        }
+
+        processedRedisItems.push({ variantId, quantity });
+      }
+    } catch (error) {
+      if (error instanceof BadRequestException) {
+        throw error;
+      }
+      throw new BadRequestException('Lỗi xử lý tồn kho tạm thời');
+    }
+    // Vào transaction DB (chốt chặn)
+    try {
+      return await this.withOrderLock(userId, async (tx) => {
+        for (const cartItem of cart.items) {
+          const variantId = cartItem.productVariantId;
+          const requestedQty = cartItem.quantity;
+          const variantName = cartItem.productVariant.product.name;
+
+          const updateResult = await tx.productVariant.updateMany({
+            where: {
+              id: variantId,
+              stock: { gte: requestedQty },
+            },
+            data: {
+              stock: {
+                decrement: requestedQty,
+              },
+            },
+          });
+          if (updateResult.count === 0) {
+            throw new BadRequestException(
+              `Sản phẩm ${variantName} hiện đã hết hàng`,
+            );
+          }
+        }
+
+        const itemsByShop = new Map<string, typeof cart.items>();
+        for (const item of cart.items) {
+          const shopId = item.productVariant.product.shopId;
+          if (!itemsByShop.has(shopId)) {
+            itemsByShop.set(shopId, []);
+          }
+          itemsByShop.get(shopId).push(item);
+        }
+
+        const createdOrders = [];
+
+        for (const items of itemsByShop.values()) {
+          let shopTotalPrice = 0;
+          const orderItemsData = [];
+
+          for (const cartItem of items) {
+            const variant = cartItem.productVariant;
+            const itemTotal = variant.price * cartItem.quantity;
+            shopTotalPrice += itemTotal;
+
+            orderItemsData.push({
+              productVariantId: variant.id,
+              quantity: cartItem.quantity,
+              price: variant.price,
+            });
+          }
+          const order = await tx.order.create({
+            data: {
+              userId,
+              totalPrice: shopTotalPrice,
+              receiverName: dto.receiverName,
+              phone: dto.phone,
+              shippingAddress: dto.shippingAddress,
+              status: OrderStatus.PENDING,
+              items: {
+                create: orderItemsData,
+              },
+            },
+            include: {
+              items: {
+                include: {
+                  productVariant: {
+                    include: {
+                      product: { select: { name: true, shopId: true } },
+                      color: true,
+                      size: true,
+                    },
+                  },
+                },
+              },
+            },
+          });
+          createdOrders.push(order);
+        }
+        // Xóa giỏ hàng khi đặt hàng thành công
+        await tx.cartItem.deleteMany({
+          where: { cartId: cart.id },
+        });
+        return {
+          message: 'Đặt hàng thành công',
+          data: {
+            totalOrdersCreated: createdOrders.length,
+            orders: createdOrders,
+          },
+        };
+      });
+    } catch (dbError) {
+      for (const pItem of processedRedisItems) {
+        await redisClient.incrby(
+          `product:stock:${pItem.variantId}`,
+          pItem.quantity,
         );
       }
-
-      const itemsByShop = new Map<string, typeof cart.items>();
-      for (const item of cart.items) {
-        const shopId = item.productVariant.product.shopId;
-        if (!itemsByShop.has(shopId)) {
-          itemsByShop.set(shopId, []);
-        }
-        itemsByShop.get(shopId).push(item);
-      }
-
-      const createdOrders = [];
-
-      for (const items of itemsByShop.values()) {
-        let shopTotalPrice = 0;
-        const orderItemsData = [];
-
-        for (const cartItem of items) {
-          const variant = cartItem.productVariant;
-          const itemTotal = variant.price * cartItem.quantity;
-          shopTotalPrice += itemTotal;
-
-          orderItemsData.push({
-            productVariantId: variant.id,
-            quantity: cartItem.quantity,
-            price: variant.price,
-          });
-        }
-        const order = await tx.order.create({
-          data: {
-            userId,
-            totalPrice: shopTotalPrice,
-            receiverName: dto.receiverName,
-            phone: dto.phone,
-            shippingAddress: dto.shippingAddress,
-            status: OrderStatus.PENDING,
-            items: {
-              create: orderItemsData,
-            },
-          },
-          include: {
-            items: {
-              include: {
-                productVariant: {
-                  include: {
-                    product: { select: { name: true, shopId: true } },
-                    color: true,
-                    size: true,
-                  },
-                },
-              },
-            },
-          },
-        });
-        createdOrders.push(order);
-      }
-      // Xóa giỏ hàng khi đặt hàng thành công
-      await tx.cartItem.deleteMany({
-        where: { cartId: cart.id },
-      });
-      return {
-        message: 'Đặt hàng thành công',
-        data: {
-          totalOrdersCreated: createdOrders.length,
-          orders: createdOrders,
-        },
-      };
-    });
+      throw dbError;
+    }
   }
 
   // Láy danh sách đơn hàng
