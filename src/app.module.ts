@@ -13,7 +13,7 @@ import { OrderModule } from './order/order.module';
 import { AddressModule } from './address/address.module';
 import { ShopModule } from './shop/shop.module';
 import { PaymentModule } from './payment/payment.module';
-
+import { RedisModule } from './redis/redis.module';
 @Module({
   imports: [
     CacheModule.registerAsync({
@@ -38,6 +38,7 @@ import { PaymentModule } from './payment/payment.module';
     AddressModule,
     ShopModule,
     PaymentModule,
+    RedisModule,
   ],
   controllers: [AppController],
   providers: [AppService],
