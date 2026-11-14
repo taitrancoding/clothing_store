@@ -95,9 +95,9 @@ export class OrderService {
           const requestedQty = cartItem.quantity;
           const variantName = cartItem.productVariant.product.name;
 
-          const updateResult = await tx.productVariant.updateMany({
+          const updateResult = await tx.inventory.updateMany({
             where: {
-              id: variantId,
+              productVariantId: variantId,
               stock: { gte: requestedQty },
             },
             data: {

@@ -121,7 +121,7 @@ export class ProductService {
     const limit = Number(query.limit) || 10;
     const skip = (page - 1) * limit;
 
-    const where: any = {};
+    const where: any = { status: 'ACTIVE' };
     if (query.categoryId) {
       where.categoryId = query.categoryId;
     }
@@ -148,6 +148,9 @@ export class ProductService {
             brand: true,
             images: {
               orderBy: { sortOrder: 'asc' },
+            },
+            shop: {
+              select: { id: true, name: true, slug: true },
             },
             variants: true,
           },
