@@ -229,6 +229,7 @@ model ProductVariant {
   size    Size    @relation(fields: [sizeId], references: [id], onDelete: Restrict)
   color   Color   @relation(fields: [colorId], references: [id], onDelete: Restrict)
 
+  inventory      Inventory?
   cartItems      CartItem[]
   orderItems     OrderItem[]
 
@@ -384,4 +385,17 @@ model Payment {
   qrCodeUrl            String?
   createdAt            DateTime                         @default(now())
   updatedAt            DateTime                         @updatedAt
+}
+
+model Inventory {
+  id               String         @id @default(uuid())
+  productVariantId String         @unique @map("product_variant_id")
+  productVariant   ProductVariant @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
+  
+  stock            Int            @default(0)
+
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  @@map("inventories")
 }
