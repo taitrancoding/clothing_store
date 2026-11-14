@@ -14,6 +14,7 @@ import { AddressModule } from './address/address.module';
 import { ShopModule } from './shop/shop.module';
 import { PaymentModule } from './payment/payment.module';
 import { RedisModule } from './redis/redis.module';
+import { ThrottlerModule } from '@nestjs/throttler';
 @Module({
   imports: [
     CacheModule.registerAsync({
@@ -28,6 +29,12 @@ import { RedisModule } from './redis/redis.module';
         }),
       }),
     }),
+    ThrottlerModule.forRoot([
+      {
+        ttl: 60000,
+        limit: 100,
+      },
+    ]),
     UsersModule,
     AuthModule,
     ProductModule,
