@@ -14,6 +14,7 @@ import { AddressModule } from './address/address.module';
 import { ShopModule } from './shop/shop.module';
 import { PaymentModule } from './payment/payment.module';
 import { RedisModule } from './redis/redis.module';
+import { InventoryModule } from './inventory/inventory.module';
 import { ThrottlerModule } from '@nestjs/throttler';
 @Module({
   imports: [
@@ -46,6 +47,7 @@ import { ThrottlerModule } from '@nestjs/throttler';
     ShopModule,
     PaymentModule,
     RedisModule,
+    InventoryModule,
   ],
   controllers: [AppController],
   providers: [AppService],
