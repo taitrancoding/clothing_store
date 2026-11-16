@@ -3,13 +3,15 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  Logger,
 } from '@nestjs/common';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto } from './dto/update-order.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OrderStatus } from '../../generated/prisma';
 import { Prisma } from '../../generated/prisma';
-import { RedisService } from '../redis/redis.service';
+import { InventoryService } from '../inventory/inventory.service';
+import { StockGateService } from '../inventory/stock-gate.service';
 import {
   isRetryablePrismaError,
   handlePrismaError,
@@ -19,15 +21,16 @@ type TxClient = Prisma.TransactionClient;
 
 @Injectable()
 export class OrderService {
+  private readonly logger = new Logger(OrderService.name);
+
   constructor(
     private prisma: PrismaService,
-    private redisService: RedisService,
+    private inventory: InventoryService,
+    private stockGate: StockGateService,
   ) {}
 
   // Tạo đơn hàng từ giỏ hiện tại
   async createOrder(userId: string, dto: CreateOrderDto) {
-    const redisClient = this.redisService.getClient();
-
     // kiểm tra giỏ hàng
     const cart = await this.prisma.cart.findUnique({
       where: { userId },
@@ -52,42 +55,43 @@ export class OrderService {
       );
     }
 
-    // pre-check và trừ tạm thời trên redis
-    const processedRedisItems: { variantId: string; quantity: number }[] = [];
+    // Bước 1 — cổng chặn sớm trên Redis (xem StockGateService).
+    // Redis chỉ giúp từ chối nhanh; quyết định cuối cùng về tồn kho nằm ở
+    // câu UPDATE có điều kiện trong transaction bên dưới.
+    const reservedItems: { variantId: string; quantity: number }[] = [];
 
     try {
       for (const cartItem of cart.items) {
         const variantId = cartItem.productVariantId;
         const quantity = cartItem.quantity;
 
-        const remainingStock = await redisClient.decrby(
-          `product:stock:${variantId}`,
-          quantity,
-        );
-
-        if (remainingStock < 0) {
-          // Nếu trên Redis bị âm kho, hoàn trả lại các mục đã trừ trước đó (Rollback Redis)
-          await redisClient.incrby(`product:stock:${variantId}`, quantity);
-          for (const pItem of processedRedisItems) {
-            await redisClient.incrby(
-              `product:stock:${pItem.variantId}`,
-              pItem.quantity,
-            );
-          }
+        const reserved = await this.stockGate.reserve(variantId, quantity);
+        if (!reserved) {
           throw new BadRequestException(
             `Sản phẩm "${cartItem.productVariant.product.name}" hiện đã hết hàng`,
           );
         }
 
-        processedRedisItems.push({ variantId, quantity });
+        reservedItems.push({ variantId, quantity });
       }
     } catch (error) {
+      // Trả lại những gì đã giữ cho các sản phẩm trước đó trong giỏ.
+      await this.releaseReservedItems(reservedItems);
+
       if (error instanceof BadRequestException) {
         throw error;
       }
+      this.logger.error(
+        'Lỗi khi giữ tồn kho tạm trên Redis',
+        error instanceof Error ? error.stack : String(error),
+      );
       throw new BadRequestException('Lỗi xử lý tồn kho tạm thời');
     }
-    // Vào transaction DB (chốt chặn)
+
+    // Bước 2 — transaction DB (chốt chặn thật sự).
+    // Ghi lại biến thể bị DB từ chối để xóa bộ đếm Redis đang sai của nó.
+    let variantRejectedByDb: string | null = null;
+
     try {
       return await this.withOrderLock(userId, async (tx) => {
         for (const cartItem of cart.items) {
@@ -95,18 +99,13 @@ export class OrderService {
           const requestedQty = cartItem.quantity;
           const variantName = cartItem.productVariant.product.name;
 
-          const updateResult = await tx.inventory.updateMany({
-            where: {
-              productVariantId: variantId,
-              stock: { gte: requestedQty },
-            },
-            data: {
-              stock: {
-                decrement: requestedQty,
-              },
-            },
-          });
-          if (updateResult.count === 0) {
+          const deducted = await this.inventory.deductStock(
+            tx,
+            variantId,
+            requestedQty,
+          );
+          if (!deducted) {
+            variantRejectedByDb = variantId;
             throw new BadRequestException(
               `Sản phẩm ${variantName} hiện đã hết hàng`,
             );
@@ -180,13 +179,23 @@ export class OrderService {
         };
       });
     } catch (dbError) {
-      for (const pItem of processedRedisItems) {
-        await redisClient.incrby(
-          `product:stock:${pItem.variantId}`,
-          pItem.quantity,
-        );
+      // Đơn không được tạo → trả lại số đã giữ trên Redis.
+      await this.releaseReservedItems(reservedItems);
+      if (variantRejectedByDb !== null) {
+        // Redis cho qua nhưng DB báo không đủ hàng → bộ đếm Redis đang cao hơn
+        // thực tế. Xóa đi để request sau nạp lại số đúng từ DB.
+        await this.stockGate.invalidate(variantRejectedByDb);
       }
       throw dbError;
+    }
+  }
+
+  /** Trả lại số đã giữ trên Redis. StockGateService.release không ném lỗi. */
+  private async releaseReservedItems(
+    items: { variantId: string; quantity: number }[],
+  ): Promise<void> {
+    for (const item of items) {
+      await this.stockGate.release(item.variantId, item.quantity);
     }
   }
 
