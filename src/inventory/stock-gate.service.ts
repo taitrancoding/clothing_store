@@ -2,52 +2,15 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 
-/**
- * StockGateService — "cổng chặn sớm" tồn kho trên Redis.
- *
- * Nguyên tắc:
- *   - PostgreSQL (bảng inventories) là nguồn dữ liệu DUY NHẤT đúng về tồn kho.
- *     Việc chống bán vượt (overselling) do câu UPDATE có điều kiện trong
- *     transaction đặt hàng đảm bảo, KHÔNG phải do Redis.
- *   - Redis chỉ là bộ đếm tạm để từ chối sớm khi rõ ràng đã hết hàng, giúp
- *     không phải mở transaction cho những request chắc chắn thất bại.
- *   - Vì Redis có thể lệch so với DB (key cũ, nhập kho trực tiếp trong DB,
- *     server sập giữa chừng...), Redis KHÔNG BAO GIỜ được tự mình kết luận
- *     "hết hàng": trước khi từ chối, phải đối chiếu lại với DB.
- *
- * Sai lệch theo hướng nào thì hậu quả ra sao:
- *   - Redis THẤP hơn DB → khách bị báo hết hàng oan. Đây là lỗi nghiệp vụ,
- *     nên được tự sửa bằng bước đối chiếu DB trong reserve().
- *   - Redis CAO hơn DB  → request lọt qua cổng, nhưng UPDATE có điều kiện ở DB
- *     vẫn chặn. Không sai dữ liệu, chỉ tốn một transaction; OrderService gọi
- *     invalidate() để lần sau nạp lại số đúng.
- */
-
 /** Key hết hạn sau 1 giờ để dữ liệu lệch (nếu có) không tồn tại mãi. */
 export const STOCK_KEY_TTL_SECONDS = 60 * 60;
 
-/**
- * Mỗi biến thể chỉ được đối chiếu lại với DB tối đa 1 lần trong khoảng này
- * khi Redis báo thiếu hàng. Nếu không giới hạn, lúc flash sale mọi request bị
- * từ chối đều ghi đè bộ đếm bằng số trong DB (chưa trừ các đơn đang xử lý dở)
- * và cổng chặn mất tác dụng đúng lúc cần nhất.
- * Đánh đổi: sau khi nhập thêm hàng, khách có thể vẫn thấy "hết hàng" tối đa
- * chừng này giây.
- */
 export const RESYNC_COOLDOWN_SECONDS = 2;
 
 /** Giá trị trả về của RESERVE_SCRIPT khi không trừ được. */
 const KEY_MISSING = -2;
 const INSUFFICIENT = -1;
 
-/**
- * Kiểm tra và trừ trong MỘT bước nguyên tử (Redis chạy script tuần tự).
- * Không dùng DECRBY rồi INCRBY bù lại: cách đó làm bộ đếm tạm thời âm, khiến
- * request khác đến đúng lúc đó bị từ chối oan, và để lại key = 0 khi key
- * chưa tồn tại (nguyên nhân lỗi "hết hàng" dù DB còn hàng).
- *
- * Trả về: số còn lại (>= 0) nếu trừ được, -1 nếu không đủ, -2 nếu chưa có key.
- */
 export const RESERVE_SCRIPT = `
 local current = redis.call('GET', KEYS[1])
 if current == false then
