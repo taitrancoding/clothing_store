@@ -4,8 +4,9 @@
 // Get a free hosted Postgres database in seconds: `npx create-db`
 
 generator client {
-  provider = "prisma-client-js"
-  output   = "../generated/prisma"
+  provider        = "prisma-client-js"
+  output          = "../generated/prisma"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
@@ -25,6 +26,7 @@ model User {
   shop            Shop?
   addresses     Address[]
   refreshTokens RefreshToken[]
+  authSessions  AuthSession[]
   otps          AuthOtp[]
 
   cart          Cart?
@@ -58,17 +60,45 @@ model Address {
   @@map("addresses")
 }
 
+model AuthSession {
+  id            String                   @id @default(uuid())
+  userId        String                   @map("user_id")
+  createdAt     DateTime                 @map("created_at")
+  lastUsedAt    DateTime                 @map("last_used_at")
+  expiresAt     DateTime                 @map("expires_at")
+  revokedAt     DateTime?                @map("revoked_at")
+  revokedReason AuthSessionRevokeReason? @map("revoked_reason")
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
+
+  @@unique([id, userId])
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("auth_sessions")
+}
+
 model RefreshToken {
   id        String    @id @default(uuid())
   userId    String    @map("user_id")
+  sessionId String?   @map("session_id")
+  parentId  String?   @unique @map("parent_id")
   tokenHash String    @unique @map("token_hash")
   expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
   revokedAt DateTime? @map("revoked_at")
   createdAt DateTime  @default(now()) @map("created_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session AuthSession?  @relation(fields: [sessionId, userId], references: [id, userId], onDelete: Cascade)
+  parent  RefreshToken? @relation("RefreshTokenChain", fields: [parentId], references: [id], onDelete: NoAction)
+  child   RefreshToken? @relation("RefreshTokenChain")
 
+  // At most one root token (no parent) per session; PostgreSQL partial unique index.
+  @@unique([sessionId], where: raw("parent_id IS NULL AND session_id IS NOT NULL"), map: "refresh_tokens_one_root_per_session")
   @@index([userId])
+  @@index([sessionId])
+  @@index([expiresAt])
   @@map("refresh_tokens")
 }
 
@@ -104,6 +134,15 @@ enum UserRole {
 enum AuthOtpPurpose {
   VERIFY_EMAIL
   RESET_PASSWORD
+}
+
+enum AuthSessionRevokeReason {
+  LOGOUT
+  LOGOUT_ALL
+  PASSWORD_RESET
+  REUSE_DETECTED
+  ACCOUNT_DISABLED
+  SESSION_LIMIT
 }
 
 enum ProductStatus {
