@@ -8,10 +8,20 @@ export interface AuthCookieConfig {
   sameSite: CookieSameSite;
 }
 
+export interface AuthSessionConfig {
+  /** Trần tuổi tuyệt đối của phiên cho người chỉ có role USER (giây). */
+  maxAgeUserSeconds: number;
+  /** Trần tuổi tuyệt đối cho người có ADMIN, MANAGER hoặc SELLER (giây). */
+  maxAgePrivilegedSeconds: number;
+  /** Số phiên đang hoạt động tối đa của một tài khoản. */
+  maxActive: number;
+}
+
 export interface AuthConfig {
   environment: AppEnvironment;
   allowedOrigins: readonly string[];
   cookie: AuthCookieConfig;
+  session: AuthSessionConfig;
 }
 
 /** Token để tiêm AuthConfig qua DI của NestJS */
@@ -22,6 +32,13 @@ const ENVIRONMENTS: readonly AppEnvironment[] = [
   'test',
   'production',
 ];
+
+const DEFAULT_SESSION_MAX_AGE_USER_SECONDS = 30 * 24 * 60 * 60;
+const DEFAULT_SESSION_MAX_AGE_PRIVILEGED_SECONDS = 7 * 24 * 60 * 60;
+const DEFAULT_SESSION_MAX_ACTIVE = 10;
+/** Chặn giá trị vô lý làm `new Date(...)` thành Invalid Date. */
+const MAX_SESSION_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
+const MAX_SESSION_ACTIVE_LIMIT = 1000;
 
 const DEV_DEFAULT_ORIGIN = 'http://localhost:5173';
 const DEV_COOKIE_NAME = 'shoppi_rt_dev';
@@ -46,6 +63,26 @@ export function loadAuthConfig(env: Env = process.env): AuthConfig {
       path: readCookiePath(env, isProduction),
       secure: readCookieSecure(env, isProduction),
       sameSite: readCookieSameSite(env),
+    },
+    session: {
+      maxAgeUserSeconds: readPositiveInt(
+        env,
+        'AUTH_SESSION_MAX_AGE_USER_SECONDS',
+        DEFAULT_SESSION_MAX_AGE_USER_SECONDS,
+        MAX_SESSION_AGE_SECONDS,
+      ),
+      maxAgePrivilegedSeconds: readPositiveInt(
+        env,
+        'AUTH_SESSION_MAX_AGE_PRIVILEGED_SECONDS',
+        DEFAULT_SESSION_MAX_AGE_PRIVILEGED_SECONDS,
+        MAX_SESSION_AGE_SECONDS,
+      ),
+      maxActive: readPositiveInt(
+        env,
+        'AUTH_SESSION_MAX_ACTIVE',
+        DEFAULT_SESSION_MAX_ACTIVE,
+        MAX_SESSION_ACTIVE_LIMIT,
+      ),
     },
   };
 }
@@ -191,6 +228,33 @@ function readCookieSameSite(env: Env): CookieSameSite {
     throw new Error('AUTH_COOKIE_SAMESITE chỉ nhận "lax" hoặc "strict".');
   }
   return configured;
+}
+
+/**
+ * Số nguyên dương viết thuần chữ số. Không nhận "0", số âm, số thực, ký hiệu
+ * khoa học hay chuỗi có chữ: giá trị sai thì ứng dụng từ chối khởi động thay vì
+ * lặng lẽ rơi về mặc định.
+ */
+function readPositiveInt(
+  env: Env,
+  name: string,
+  defaultValue: number,
+  max: number,
+): number {
+  const configured = readOptional(env, name);
+  if (configured === undefined) {
+    return defaultValue;
+  }
+  if (!/^[1-9][0-9]*$/.test(configured)) {
+    throw new Error(
+      `${name} phải là số nguyên dương (nhận được "${configured}").`,
+    );
+  }
+  const value = Number(configured);
+  if (!Number.isSafeInteger(value) || value > max) {
+    throw new Error(`${name} phải nhỏ hơn hoặc bằng ${max}.`);
+  }
+  return value;
 }
 
 /** Giá trị đã cắt khoảng trắng; chuỗi rỗng được coi như không khai báo. */
