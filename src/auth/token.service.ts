@@ -33,11 +33,6 @@ export class TokenService {
     });
   }
 
-  /**
-   * Như signRefreshToken, nhưng `exp` của JWT bằng đúng hạn đã tính sẵn của
-   * token trong DB (đã bị chặn bởi hạn phiên). Làm tròn xuống giây để JWT
-   * không bao giờ sống lâu hơn `expiresAt`.
-   */
   signRefreshTokenUntil(userId: string, jti: string, expiresAt: Date): string {
     const payload: RefreshTokenPayload & { exp: number } = {
       sub: userId,

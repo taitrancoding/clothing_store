@@ -9,11 +9,8 @@ export interface AuthCookieConfig {
 }
 
 export interface AuthSessionConfig {
-  /** Trần tuổi tuyệt đối của phiên cho người chỉ có role USER (giây). */
   maxAgeUserSeconds: number;
-  /** Trần tuổi tuyệt đối cho người có ADMIN, MANAGER hoặc SELLER (giây). */
   maxAgePrivilegedSeconds: number;
-  /** Số phiên đang hoạt động tối đa của một tài khoản. */
   maxActive: number;
 }
 
@@ -36,7 +33,6 @@ const ENVIRONMENTS: readonly AppEnvironment[] = [
 const DEFAULT_SESSION_MAX_AGE_USER_SECONDS = 30 * 24 * 60 * 60;
 const DEFAULT_SESSION_MAX_AGE_PRIVILEGED_SECONDS = 7 * 24 * 60 * 60;
 const DEFAULT_SESSION_MAX_ACTIVE = 10;
-/** Chặn giá trị vô lý làm `new Date(...)` thành Invalid Date. */
 const MAX_SESSION_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
 const MAX_SESSION_ACTIVE_LIMIT = 1000;
 
