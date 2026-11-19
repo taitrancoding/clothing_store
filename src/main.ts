@@ -5,17 +5,23 @@ import { DocumentBuilder } from '@nestjs/swagger/dist/document-builder';
 import { SwaggerModule } from '@nestjs/swagger';
 import { join } from 'path';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import * as cookieParser from 'cookie-parser';
 import 'dotenv/config';
+import { loadAuthConfig } from './auth/auth.config';
 
 async function bootstrap() {
+  const authConfig = loadAuthConfig();
+
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   console.log('kết nối thành công');
 
-  // Allow the Vite dev-server (port 5173) to call this API.
-  // In production, replace the origin with your actual domain.
+  // Đọc header Cookie thành request.cookies (refresh token sẽ nằm trong cookie).
+  app.use(cookieParser());
+
   app.enableCors({
-    origin: process.env.FRONTEND_URL || 'http://localhost:5173',
+    origin: [...authConfig.allowedOrigins],
     credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Shoppi-Client'],
   });
 
   app.useStaticAssets(join(__dirname, '..', 'uploads'), {
@@ -61,7 +67,7 @@ async function bootstrap() {
     `Application is running on: http://localhost:${process.env.PORT}/`,
   );
   console.log(
-    `Swagger API docs available at: http://localhost:${process.env.PORT}/api`,
+    `Swagger API docs available at: http://localhost:${process.env.PORT}/docs`,
   );
 }
 bootstrap();

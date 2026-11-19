@@ -1,10 +1,13 @@
 import { Module } from '@nestjs/common';
+import { AUTH_CONFIG, loadAuthConfig } from './auth.config';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { Clock, SystemClock } from './clock';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { MailService } from './mail.service';
 import { OtpService } from './otp.service';
 import { PasswordService } from './password.service';
+import { SessionService } from './session.service';
 import { TokenService } from './token.service';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_GUARD } from '@nestjs/core';
@@ -32,6 +35,9 @@ import { APP_GUARD } from '@nestjs/core';
     TokenService,
     OtpService,
     MailService,
+    SessionService,
+    { provide: Clock, useClass: SystemClock },
+    { provide: AUTH_CONFIG, useFactory: () => loadAuthConfig() },
     JwtAuthGuard,
     {
       provide: APP_GUARD,
