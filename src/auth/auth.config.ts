@@ -12,6 +12,7 @@ export interface AuthSessionConfig {
   maxAgeUserSeconds: number;
   maxAgePrivilegedSeconds: number;
   maxActive: number;
+  refreshReuseGraceSeconds: number;
 }
 
 export interface AuthConfig {
@@ -35,6 +36,8 @@ const DEFAULT_SESSION_MAX_AGE_PRIVILEGED_SECONDS = 7 * 24 * 60 * 60;
 const DEFAULT_SESSION_MAX_ACTIVE = 10;
 const MAX_SESSION_AGE_SECONDS = 10 * 365 * 24 * 60 * 60;
 const MAX_SESSION_ACTIVE_LIMIT = 1000;
+const DEFAULT_REFRESH_REUSE_GRACE_SECONDS = 10;
+const MAX_REFRESH_REUSE_GRACE_SECONDS = 300;
 
 const DEV_DEFAULT_ORIGIN = 'http://localhost:5173';
 const DEV_COOKIE_NAME = 'shoppi_rt_dev';
@@ -78,6 +81,12 @@ export function loadAuthConfig(env: Env = process.env): AuthConfig {
         'AUTH_SESSION_MAX_ACTIVE',
         DEFAULT_SESSION_MAX_ACTIVE,
         MAX_SESSION_ACTIVE_LIMIT,
+      ),
+      refreshReuseGraceSeconds: readNonNegativeInt(
+        env,
+        'REFRESH_REUSE_GRACE_SECONDS',
+        DEFAULT_REFRESH_REUSE_GRACE_SECONDS,
+        MAX_REFRESH_REUSE_GRACE_SECONDS,
       ),
     },
   };
@@ -249,6 +258,29 @@ function readPositiveInt(
   const value = Number(configured);
   if (!Number.isSafeInteger(value) || value > max) {
     throw new Error(`${name} phải nhỏ hơn hoặc bằng ${max}.`);
+  }
+  return value;
+}
+
+function readNonNegativeInt(
+  env: Env,
+  name: string,
+  defaultValue: number,
+  max: number,
+): number {
+  const raw = env[name];
+  if (raw === undefined) {
+    return defaultValue;
+  }
+  const configured = raw.trim();
+  if (!/^(0|[1-9][0-9]*)$/.test(configured)) {
+    throw new Error(
+      `${name} phải là số nguyên từ 0 đến ${max}, viết thuần chữ số (nhận được "${configured}").`,
+    );
+  }
+  const value = Number(configured);
+  if (!Number.isSafeInteger(value) || value > max) {
+    throw new Error(`${name} phải là số nguyên từ 0 đến ${max}.`);
   }
   return value;
 }
