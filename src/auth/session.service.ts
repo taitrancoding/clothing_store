@@ -19,6 +19,7 @@ import {
   sessionExpiresAt,
 } from './session-policy';
 import { TokenService } from './token.service';
+import { runWithSingleRetry } from './transaction-retry';
 
 type PublicUser = Prisma.UserGetPayload<{
   select: typeof AUTH_PUBLIC_USER_SELECT;
@@ -55,21 +56,6 @@ class SessionRejected extends Error {
   constructor(readonly rejection: Rejection) {
     super(`session rejected: ${rejection.reason}`);
   }
-}
-
-/** Mã lỗi deadlock / xung đột ghi: thử lại đúng một lần (TX-4). */
-function isRetryableTransactionError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const candidates: unknown[] = [];
-  const e = error as {
-    code?: unknown;
-    meta?: { code?: unknown };
-    cause?: { code?: unknown; originalCode?: unknown };
-  };
-  candidates.push(e.code, e.meta?.code, e.cause?.code, e.cause?.originalCode);
-  return candidates.some((code) => code === 'P2034' || code === '40P01');
 }
 
 @Injectable()
@@ -115,15 +101,11 @@ export class SessionService {
   private async inTransaction<T>(
     work: (tx: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
-    try {
-      return await this.prisma.$transaction(work);
-    } catch (error) {
-      if (!isRetryableTransactionError(error)) {
-        throw error;
-      }
-      this.logger.warn('Transaction tạo phiên bị xung đột, thử lại một lần');
-      return await this.prisma.$transaction(work);
-    }
+    return runWithSingleRetry(
+      () => this.prisma.$transaction(work),
+      () =>
+        this.logger.warn('Transaction tạo phiên bị xung đột, thử lại một lần'),
+    );
   }
 
   private async run(

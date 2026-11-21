@@ -52,10 +52,10 @@ export class TokenService {
   }
 
   verifyRefreshToken(token: string): RefreshTokenPayload {
-    const payload = jwt.verify(
-      token,
-      this.refreshSecret,
-    ) as RefreshTokenPayload;
+    // Ghim HS256: không để header của token quyết định thuật toán xác minh.
+    const payload = jwt.verify(token, this.refreshSecret, {
+      algorithms: ['HS256'],
+    }) as RefreshTokenPayload;
     if (payload.typ !== 'refresh' || !payload.sub || !payload.jti) {
       throw new Error('Invalid refresh token');
     }
