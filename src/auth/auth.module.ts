@@ -7,6 +7,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { MailService } from './mail.service';
 import { OtpService } from './otp.service';
 import { PasswordService } from './password.service';
+import { SessionRotationService } from './session-rotation.service';
 import { SessionService } from './session.service';
 import { TokenService } from './token.service';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -36,6 +37,7 @@ import { APP_GUARD } from '@nestjs/core';
     OtpService,
     MailService,
     SessionService,
+    SessionRotationService,
     { provide: Clock, useClass: SystemClock },
     { provide: AUTH_CONFIG, useFactory: () => loadAuthConfig() },
     JwtAuthGuard,
