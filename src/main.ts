@@ -1,12 +1,11 @@
-import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { DocumentBuilder } from '@nestjs/swagger/dist/document-builder';
 import { SwaggerModule } from '@nestjs/swagger';
 import { join } from 'path';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import * as cookieParser from 'cookie-parser';
 import 'dotenv/config';
+import { configureApp } from './app.setup';
 import { loadAuthConfig } from './auth/auth.config';
 
 async function bootstrap() {
@@ -15,29 +14,12 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   console.log('kết nối thành công');
 
-  // Đọc header Cookie thành request.cookies (refresh token sẽ nằm trong cookie).
-  app.use(cookieParser());
-
-  app.enableCors({
-    origin: [...authConfig.allowedOrigins],
-    credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Shoppi-Client'],
-  });
+  // cookie-parser, CORS (credentials), tiền tố `api`, ValidationPipe: xem app.setup.ts
+  configureApp(app, authConfig);
 
   app.useStaticAssets(join(__dirname, '..', 'uploads'), {
     prefix: '/uploads/',
   });
-
-  app.setGlobalPrefix('api');
-
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-      transformOptions: { enableImplicitConversion: false },
-    }),
-  );
 
   // setup swagger
   const config = new DocumentBuilder()
