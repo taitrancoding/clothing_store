@@ -25,7 +25,7 @@ export const AUTH_PUBLIC_USER_SELECT = {
   updatedAt: true,
 } satisfies Prisma.UserSelect;
 
-export const ACCESS_TOKEN_TTL_SECONDS = 4 * 60 * 60;
+export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 export const REFRESH_TOKEN_TTL_SECONDS = 1 * 24 * 60 * 60;
 export const OTP_TTL_SECONDS = 1 * 60;
 export const OTP_RESEND_COOLDOWN_SECONDS = 60;

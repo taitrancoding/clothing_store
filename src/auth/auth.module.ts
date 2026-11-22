@@ -1,5 +1,6 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { AUTH_CONFIG, loadAuthConfig } from './auth.config';
+import { authNoStore } from './auth-no-store.middleware';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { Clock, SystemClock } from './clock';
@@ -7,6 +8,7 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { MailService } from './mail.service';
 import { OtpService } from './otp.service';
 import { PasswordService } from './password.service';
+import { SessionRevocationService } from './session-revocation.service';
 import { SessionRotationService } from './session-rotation.service';
 import { SessionService } from './session.service';
 import { TokenService } from './token.service';
@@ -38,6 +40,7 @@ import { APP_GUARD } from '@nestjs/core';
     MailService,
     SessionService,
     SessionRotationService,
+    SessionRevocationService,
     { provide: Clock, useClass: SystemClock },
     { provide: AUTH_CONFIG, useFactory: () => loadAuthConfig() },
     JwtAuthGuard,
@@ -48,4 +51,8 @@ import { APP_GUARD } from '@nestjs/core';
   ],
   exports: [AuthService, JwtAuthGuard, TokenService],
 })
-export class AuthModule {}
+export class AuthModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(authNoStore).forRoutes(AuthController);
+  }
+}

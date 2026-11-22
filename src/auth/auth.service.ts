@@ -2,7 +2,9 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
+  InternalServerErrorException,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
@@ -22,26 +24,57 @@ import {
   GENERIC_OTP_MESSAGE,
   GENERIC_RESEND_MESSAGE,
   LOGIN_DUMMY_PASSWORD_HASH,
-  OTP_MAX_ATTEMPTS,
   OTP_RESEND_COOLDOWN_SECONDS,
   OTP_TTL_SECONDS,
-  REFRESH_TOKEN_TTL_SECONDS,
 } from './auth.constants';
+import {
+  accountNotUsableOnRefresh,
+  authSessionEnded,
+  emailNotVerifiedOnRefresh,
+  refreshAlreadyRotated,
+} from './auth-errors';
 import { EmailOnlyDto } from './dto/email-only.dto';
 import { LoginDto } from './dto/login.dto';
-import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { MailService } from './mail.service';
 import { OtpService } from './otp.service';
 import { PasswordService } from './password.service';
+import { SessionRevocationService } from './session-revocation.service';
+import { SessionRotationService } from './session-rotation.service';
+import { CreateSessionResult, SessionService } from './session.service';
 import { TokenService } from './token.service';
 
 type AuthUser = Prisma.UserGetPayload<{ select: typeof AUTH_USER_SELECT }>;
 type PublicUser = Prisma.UserGetPayload<{
   select: typeof AUTH_PUBLIC_USER_SELECT;
 }>;
+
+/** Body của login, verify-email và refresh (V2 §9.1). KHÔNG có refresh token. */
+export interface AuthSessionResponse {
+  accessToken: string;
+  tokenType: 'Bearer';
+  expiresIn: number;
+  user: PublicUser;
+}
+
+/**
+ * Kết quả cấp phiên / xoay token. Controller đặt `refreshToken` vào cookie HttpOnly
+ * và chỉ trả `response` cho client; refresh token không bao giờ vào body.
+ */
+export interface IssuedSession {
+  response: AuthSessionResponse;
+  refreshToken: string;
+  refreshExpiresAt: Date;
+}
+
+interface SessionTokens {
+  sessionId: string;
+  refreshToken: string;
+  refreshExpiresAt: Date;
+  user: PublicUser;
+}
 
 @Injectable()
 export class AuthService {
@@ -51,6 +84,9 @@ export class AuthService {
     private readonly tokens: TokenService,
     private readonly otp: OtpService,
     private readonly mail: MailService,
+    private readonly sessions: SessionService,
+    private readonly rotation: SessionRotationService,
+    private readonly revocation: SessionRevocationService,
   ) {}
 
   async register(dto: RegisterDto) {
@@ -86,7 +122,7 @@ export class AuthService {
     }
   }
 
-  async login(dto: LoginDto) {
+  async login(dto: LoginDto): Promise<IssuedSession> {
     const user = await this.prisma.user.findUnique({
       where: { email: dto.email },
       select: AUTH_USER_SELECT,
@@ -104,15 +140,22 @@ export class AuthService {
     this.assertAccountUsable(user);
 
     if (!user.emailVerifiedAt) {
-      throw new ForbiddenException(
-        'Email is not verified. Request a new OTP and verify before logging in.',
-      );
+      throw new ForbiddenException(EMAIL_NOT_VERIFIED_LOGIN_MESSAGE);
     }
 
-    return this.issueSession(user);
+    // Tạo phiên trong MỘT transaction, kiểm tra lại dưới khóa: tài khoản vừa bị khóa
+    // hoặc mật khẩu vừa đổi giữa lúc so bcrypt và lúc tạo phiên thì bị từ chối.
+    const created = await this.sessions.createForLogin({
+      userId: user.id,
+      expectedPasswordHash: user.passwordHash,
+    });
+    if (created.ok === false) {
+      throw this.createSessionRejection(created, 'login');
+    }
+    return this.issue(created.session);
   }
 
-  async verifyEmail(dto: VerifyEmailDto) {
+  async verifyEmail(dto: VerifyEmailDto): Promise<IssuedSession> {
     const user = await this.prisma.user.findUnique({
       where: { email: dto.email },
       select: AUTH_USER_SELECT,
@@ -123,17 +166,25 @@ export class AuthService {
 
     // kiểm tra status của user
     this.assertAccountUsable(user);
-    // kiểm tra và tiêu hủy otp
-    await this.consumeOtp(user, AuthOtpPurpose.VERIFY_EMAIL, dto.code);
 
-    //update email nếu xá thực thành công
-    const verified = await this.prisma.user.update({
-      where: { id: user.id },
-      data: { emailVerifiedAt: user.emailVerifiedAt ?? new Date() },
-      select: AUTH_USER_SELECT,
+    // Ghi nhận lần thử rồi so mã (ngoài transaction); việc tiêu thụ OTP, ghi
+    // email_verified_at và tạo phiên nằm CHUNG một transaction trong SessionService.
+    const checked = await this.otp.checkCode({
+      userId: user.id,
+      purpose: AuthOtpPurpose.VERIFY_EMAIL,
+      code: dto.code,
     });
+    if (!checked.ok) {
+      throw new BadRequestException(GENERIC_OTP_MESSAGE);
+    }
 
-    return this.issueSession(verified);
+    const created = await this.sessions.createForEmailVerification({
+      verified: checked.verified,
+    });
+    if (created.ok === false) {
+      throw this.createSessionRejection(created, 'verifyEmail');
+    }
+    return this.issue(created.session);
   }
 
   async resendVerification(dto: EmailOnlyDto) {
@@ -172,90 +223,114 @@ export class AuthService {
     }
 
     this.assertAccountUsable(user);
-    await this.consumeOtp(user, AuthOtpPurpose.RESET_PASSWORD, dto.code);
 
+    const checked = await this.otp.checkCode({
+      userId: user.id,
+      purpose: AuthOtpPurpose.RESET_PASSWORD,
+      code: dto.code,
+    });
+    if (!checked.ok) {
+      throw new BadRequestException(GENERIC_OTP_MESSAGE);
+    }
+
+    // bcrypt chạy TRƯỚC transaction (TX-5); transaction chỉ giữ khóa trong thời gian ngắn.
     const passwordHash = await this.passwords.hash(dto.password);
-    await this.prisma.$transaction([
-      this.prisma.user.update({
-        where: { id: user.id },
-        data: { passwordHash },
-      }),
-      this.prisma.refreshToken.updateMany({
-        where: { userId: user.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      }),
-    ]);
+    const reset = await this.revocation.resetPassword({
+      verified: checked.verified,
+      passwordHash,
+    });
+    if (reset.ok === false) {
+      if (reset.reason === 'ACCOUNT_NOT_USABLE') {
+        throw this.accountNotUsable(reset.status);
+      }
+      throw new BadRequestException(GENERIC_OTP_MESSAGE);
+    }
 
     return { message: 'Password has been reset. You can login now.' };
   }
 
-  async refresh(dto: RefreshTokenDto) {
-    const record = await this.findActiveRefresh(dto.refreshToken);
-    const user = await this.prisma.user.findUnique({
-      where: { id: record.userId },
-      select: AUTH_USER_SELECT,
-    });
-    if (!user) {
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-    this.assertAccountUsable(user);
-    if (!user.emailVerifiedAt) {
-      throw new ForbiddenException('Email is not verified');
+  /**
+   * Xoay refresh token (V2 §11.2–§11.3). `refreshToken` lấy từ COOKIE, không từ body.
+   * Ánh xạ kết quả của `SessionRotationService` sang HTTP theo bảng §9.3.
+   */
+  async refresh(refreshToken: string | undefined): Promise<IssuedSession> {
+    if (refreshToken === undefined) {
+      throw authSessionEnded();
     }
 
-    await this.prisma.refreshToken.update({
-      where: { id: record.id },
-      data: { revokedAt: new Date() },
-    });
-
-    return this.issueSession(user);
+    const result = await this.rotation.rotate({ refreshToken });
+    if (result.ok === false) {
+      switch (result.reason) {
+        // Không phân biệt ra ngoài: token lạ, phiên hết, hay reuse đều là 401 như nhau.
+        case 'INVALID_TOKEN':
+        case 'SESSION_ENDED':
+        case 'REUSE_DETECTED':
+          throw authSessionEnded();
+        case 'ALREADY_ROTATED':
+          throw refreshAlreadyRotated(result.retryAfterMs);
+        case 'ACCOUNT_NOT_USABLE':
+          throw accountNotUsableOnRefresh();
+        case 'EMAIL_NOT_VERIFIED':
+          throw emailNotVerifiedOnRefresh();
+        case 'INVARIANT_VIOLATION':
+          // Đã log mức error ở SessionRotationService. Không lộ chi tiết, giữ cookie.
+          throw new InternalServerErrorException();
+        default:
+          return assertNever(result);
+      }
+    }
+    return this.issue(result.rotated);
   }
 
-  async logout(actor: Actor, dto: RefreshTokenDto) {
-    const record = await this.findActiveRefresh(dto.refreshToken);
-    if (record.userId !== actor.id) {
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-
-    await this.prisma.refreshToken.update({
-      where: { id: record.id },
-      data: { revokedAt: new Date() },
-    });
-
+  /** Không cần access token; luôn thành công với mọi cookie (V2 §11.4). */
+  async logout(refreshToken: string | undefined) {
+    await this.revocation.logout({ refreshToken });
     return { revoked: true };
   }
 
   async logoutAll(actor: Actor) {
-    await this.prisma.refreshToken.updateMany({
-      where: { userId: actor.id, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
+    await this.revocation.logoutAll({ userId: actor.id });
     return { revoked: true };
   }
 
-  //cấp phát phiên đăng nhập mới và refresh token mới cho user
-  private async issueSession(user: AuthUser) {
-    const refreshId = this.tokens.newId();
-    const refreshToken = this.tokens.signRefreshToken(user.id, refreshId);
-    const accessToken = this.tokens.signAccessToken(user.id);
-    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000);
-
-    await this.prisma.refreshToken.create({
-      data: {
-        id: refreshId,
-        userId: user.id,
-        tokenHash: this.tokens.hashToken(refreshToken),
-        expiresAt,
-      },
-    });
-
+  /** Ký access token (có `sid`) và gói refresh token để controller đặt vào cookie. */
+  private issue(session: SessionTokens): IssuedSession {
     return {
-      accessToken,
-      refreshToken,
-      tokenType: 'Bearer',
-      expiresIn: ACCESS_TOKEN_TTL_SECONDS,
-      user: this.toPublicUser(user),
+      response: {
+        accessToken: this.tokens.signAccessToken(
+          session.user.id,
+          session.sessionId,
+        ),
+        tokenType: 'Bearer',
+        expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+        user: session.user,
+      },
+      refreshToken: session.refreshToken,
+      refreshExpiresAt: session.refreshExpiresAt,
     };
+  }
+
+  /** Ánh xạ từ chối của `SessionService` sang lỗi HTTP, giữ nguyên thông báo hiện có. */
+  private createSessionRejection(
+    rejected: Extract<CreateSessionResult, { ok: false }>,
+    flow: 'login' | 'verifyEmail',
+  ): HttpException {
+    switch (rejected.reason) {
+      case 'ACCOUNT_NOT_USABLE':
+        return this.accountNotUsable(rejected.status);
+      case 'EMAIL_NOT_VERIFIED':
+        return new ForbiddenException(EMAIL_NOT_VERIFIED_LOGIN_MESSAGE);
+      case 'CREDENTIALS_CHANGED':
+        return new UnauthorizedException(GENERIC_CREDENTIALS_MESSAGE);
+      case 'USER_NOT_FOUND':
+        return flow === 'login'
+          ? new UnauthorizedException(GENERIC_CREDENTIALS_MESSAGE)
+          : new BadRequestException(GENERIC_OTP_MESSAGE);
+      case 'OTP_NOT_CONSUMABLE':
+        return new BadRequestException(GENERIC_OTP_MESSAGE);
+      default:
+        return assertNever(rejected);
+    }
   }
 
   // chống spam gửi OTP, tạo OTP mới
@@ -301,93 +376,26 @@ export class AuthService {
     await this.mail.sendOtpEmail(email, purpose, code);
   }
 
-  // xử lý khi người dùng nhập OTP
-  private async consumeOtp(
-    user: AuthUser,
-    purpose: AuthOtpPurpose,
-    code: string,
-  ) {
-    const otp = await this.prisma.authOtp.findFirst({
-      where: { userId: user.id, purpose, consumedAt: null },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    if (!otp || otp.expiresAt.getTime() <= Date.now()) {
-      throw new BadRequestException(GENERIC_OTP_MESSAGE);
-    }
-
-    // nếu quá số lần nhập cho phép sẽ hủy đi OTP hiện tại
-    if (otp.attemptCount >= OTP_MAX_ATTEMPTS) {
-      await this.prisma.authOtp.update({
-        where: { id: otp.id },
-        data: { consumedAt: new Date() },
-      });
-      throw new BadRequestException(GENERIC_OTP_MESSAGE);
-    }
-
-    if (!this.otp.matches(user.id, purpose, code, otp.codeHash)) {
-      await this.prisma.authOtp.update({
-        where: { id: otp.id },
-        data: { attemptCount: { increment: 1 } },
-      });
-      throw new BadRequestException(GENERIC_OTP_MESSAGE);
-    }
-
-    await this.prisma.authOtp.update({
-      where: { id: otp.id },
-      data: { consumedAt: new Date() },
-    });
-  }
-
-  private async findActiveRefresh(refreshToken: string) {
-    let payload: { sub: string; jti: string };
-    try {
-      payload = this.tokens.verifyRefreshToken(refreshToken);
-    } catch {
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-
-    const record = await this.prisma.refreshToken.findUnique({
-      where: { id: payload.jti },
-    });
-    const tokenHash = this.tokens.hashToken(refreshToken);
-    const hashOk =
-      !!record &&
-      record.tokenHash === tokenHash &&
-      record.userId === payload.sub;
-
-    if (
-      !record ||
-      !hashOk ||
-      record.revokedAt ||
-      record.expiresAt.getTime() <= Date.now()
-    ) {
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-
-    return record;
-  }
-
   private assertAccountUsable(user: Pick<AuthUser, 'status'>) {
-    if (user.status === UserStatus.BANNED) {
-      throw new ForbiddenException('Account is banned');
-    }
-    if (user.status === UserStatus.SUSPENDED) {
-      throw new ForbiddenException('Account is suspended');
+    if (user.status !== UserStatus.ACTIVE) {
+      throw this.accountNotUsable(user.status);
     }
   }
 
-  private toPublicUser(user: AuthUser): PublicUser {
-    return {
-      id: user.id,
-      email: user.email,
-      fullName: user.fullName,
-      phone: user.phone,
-      status: user.status,
-      roles: user.roles,
-      emailVerifiedAt: user.emailVerifiedAt,
-      createdAt: user.createdAt,
-      updatedAt: user.updatedAt,
-    };
+  private accountNotUsable(status: UserStatus): ForbiddenException {
+    if (status === UserStatus.BANNED) {
+      return new ForbiddenException('Account is banned');
+    }
+    if (status === UserStatus.SUSPENDED) {
+      return new ForbiddenException('Account is suspended');
+    }
+    return new ForbiddenException('Account is not active');
   }
+}
+
+const EMAIL_NOT_VERIFIED_LOGIN_MESSAGE =
+  'Email is not verified. Request a new OTP and verify before logging in.';
+
+function assertNever(value: never): never {
+  throw new Error(`Unhandled case: ${JSON.stringify(value)}`);
 }
