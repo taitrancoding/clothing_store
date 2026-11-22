@@ -1,7 +1,3 @@
-/**
- * Mã lỗi deadlock / xung đột ghi: thử lại đúng một lần (TX-4).
- * Prisma/adapter có thể đặt mã ở nhiều chỗ nên kiểm tra cả bốn vị trí.
- */
 export function isRetryableTransactionError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) {
     return false;

@@ -8,6 +8,8 @@ import {
 
 export type AccessTokenPayload = {
   sub: string;
+  /** Id của AuthSession*/
+  sid?: string;
   typ: 'access';
 };
 
@@ -19,8 +21,12 @@ export type RefreshTokenPayload = {
 
 @Injectable()
 export class TokenService {
-  signAccessToken(userId: string): string {
-    const payload: AccessTokenPayload = { sub: userId, typ: 'access' };
+  signAccessToken(userId: string, sessionId: string): string {
+    const payload: AccessTokenPayload = {
+      sub: userId,
+      sid: sessionId,
+      typ: 'access',
+    };
     return jwt.sign(payload, this.accessSecret, {
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
     });
@@ -44,7 +50,11 @@ export class TokenService {
   }
 
   verifyAccessToken(token: string): AccessTokenPayload {
-    const payload = jwt.verify(token, this.accessSecret) as AccessTokenPayload;
+    // Ghim HS256 (R-20): header của token không được quyết định thuật toán.
+    // Không đòi `sid`: token cấp trước khi có phiên vẫn dùng được tới khi hết hạn.
+    const payload = jwt.verify(token, this.accessSecret, {
+      algorithms: ['HS256'],
+    }) as AccessTokenPayload;
     if (payload.typ !== 'access' || !payload.sub) {
       throw new Error('Invalid access token');
     }
@@ -55,6 +65,22 @@ export class TokenService {
     // Ghim HS256: không để header của token quyết định thuật toán xác minh.
     const payload = jwt.verify(token, this.refreshSecret, {
       algorithms: ['HS256'],
+    }) as RefreshTokenPayload;
+    if (payload.typ !== 'refresh' || !payload.sub || !payload.jti) {
+      throw new Error('Invalid refresh token');
+    }
+    return payload;
+  }
+
+  /**
+   * Chỉ dùng cho logout: kiểm tra chữ ký (HS256) nhưng KHÔNG xét `exp`, để người
+   * dùng có cookie đã hết hạn vẫn đăng xuất được (V2 §11.4). Không dùng
+   * `jwt.decode`: chữ ký vẫn phải đúng.
+   */
+  verifyRefreshTokenIgnoringExpiry(token: string): RefreshTokenPayload {
+    const payload = jwt.verify(token, this.refreshSecret, {
+      algorithms: ['HS256'],
+      ignoreExpiration: true,
     }) as RefreshTokenPayload;
     if (payload.typ !== 'refresh' || !payload.sub || !payload.jti) {
       throw new Error('Invalid refresh token');
