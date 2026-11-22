@@ -1,11 +1,6 @@
 import { Transform } from 'class-transformer';
-import {
-  IsEmail,
-  IsString,
-  Matches,
-  MaxLength,
-  MinLength,
-} from 'class-validator';
+import { IsEmail, IsString, Matches, MaxLength } from 'class-validator';
+import { NewPassword } from './password-policy';
 
 export class ResetPasswordDto {
   @Transform(({ value }) =>
@@ -23,11 +18,6 @@ export class ResetPasswordDto {
   @Matches(/^\d{6}$/, { message: 'code must be a 6-digit OTP' })
   code: string;
 
-  @IsString()
-  @MinLength(8)
-  @MaxLength(72)
-  @Matches(/^(?=.*[A-Za-z])(?=.*\d).+$/, {
-    message: 'password must contain at least one letter and one number',
-  })
+  @NewPassword()
   password: string;
 }
