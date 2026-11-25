@@ -94,7 +94,6 @@ model RefreshToken {
   parent  RefreshToken? @relation("RefreshTokenChain", fields: [parentId], references: [id], onDelete: NoAction)
   child   RefreshToken? @relation("RefreshTokenChain")
 
-  // At most one root token (no parent) per session; PostgreSQL partial unique index.
   @@unique([sessionId], where: raw("parent_id IS NULL AND session_id IS NOT NULL"), map: "refresh_tokens_one_root_per_session")
   @@index([userId])
   @@index([sessionId])
@@ -349,6 +348,7 @@ model Order {
   updatedAt          DateTime           @updatedAt @map("updated_at")
 
   payment            Payment?
+  cancellation       OrderCancellation?
 
   @@index([userId])
   @@map("orders")
@@ -370,6 +370,45 @@ model OrderItem {
 
 
   @@map("order_items")
+}
+
+enum CancellationReson {
+  FOUND_BETTER_PRICE
+  WRONG_SHIPPING_ADDRESS
+  CHANGE_ITEM_OR_SIZE
+  CHANGED_MIND
+  LONG_DELIVERY_TIME
+  OTHER
+}
+
+enum CancellationStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+}
+
+model OrderCancellation {
+  id                  String             @id @default(uuid())
+  orderId             String             @unique @map("order_id")
+  order               Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  userId              String             @map("user_id")
+
+  reasonCode          CancellationReson  @map("reason_code")
+  resonDetail         String?            @map("reason_detail") @db.Text
+  evidenceUrls        String[]           @map("evidence_urls") // Lưu URL ảnh / video đã upload
+  status              CancellationStatus @default(PENDING_REVIEW)
+
+  // Thông tin hoàn tiền
+  refundAmount        Int?               @map("refund_amount")
+  refundEtaAt        DateTime?           @map("refund_eta_at") // Mốc dự kiến hoàn tiền xong
+  refundWindowText    String?            @map("refund_window_text") // Ví dụ: "24-48 giờ làm việc" hoặc "3-5 ngày làm việc"
+  adminNote           String?            @map("admin_note")
+
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@map("order_cancellations")
 }
 
 enum ShopStatus {
@@ -438,3 +477,5 @@ model Inventory {
 
   @@map("inventories")
 }
+
+

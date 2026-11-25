@@ -34,15 +34,6 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
-/**
- * Hợp đồng cookie (D9-B, V2 §7–§9):
- *  - access token: trong body, client giữ trong bộ nhớ, gửi bằng `Authorization: Bearer`;
- *  - refresh token: CHỈ trong cookie HttpOnly (không bao giờ trong body, không đọc từ body);
- *  - `login`, `verify-email`, `refresh`, `logout` đi qua CsrfGuard (V2 §8.1);
- *    `logout-all` xác thực bằng Bearer và `reset-password` bằng OTP: không dùng cookie
- *    làm thông tin xác thực nên không cần CSRF;
- *  - `Cache-Control: no-store` do `authNoStore` (middleware, đăng ký ở AuthModule).
- */
 @Controller('auth')
 @ApiTags('Auth')
 export class AuthController {

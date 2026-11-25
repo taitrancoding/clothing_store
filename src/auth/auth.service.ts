@@ -250,8 +250,8 @@ export class AuthService {
   }
 
   /**
-   * Xoay refresh token (V2 §11.2–§11.3). `refreshToken` lấy từ COOKIE, không từ body.
-   * Ánh xạ kết quả của `SessionRotationService` sang HTTP theo bảng §9.3.
+   * Xoay refresh token `refreshToken` lấy từ COOKIE, không từ body.
+   * Ánh xạ kết quả của `SessionRotationService` sang HTTP
    */
   async refresh(refreshToken: string | undefined): Promise<IssuedSession> {
     if (refreshToken === undefined) {
