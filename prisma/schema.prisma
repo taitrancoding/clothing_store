@@ -372,7 +372,7 @@ model OrderItem {
   @@map("order_items")
 }
 
-enum CancellationReson {
+enum CancellationReason {
   FOUND_BETTER_PRICE
   WRONG_SHIPPING_ADDRESS
   CHANGE_ITEM_OR_SIZE
@@ -393,8 +393,8 @@ model OrderCancellation {
   order               Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
   userId              String             @map("user_id")
 
-  reasonCode          CancellationReson  @map("reason_code")
-  resonDetail         String?            @map("reason_detail") @db.Text
+  reasonCode          CancellationReason  @map("reason_code")
+  reasonDetail         String?            @map("reason_detail") @db.Text
   evidenceUrls        String[]           @map("evidence_urls") // Lưu URL ảnh / video đã upload
   status              CancellationStatus @default(PENDING_REVIEW)
 

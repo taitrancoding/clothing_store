@@ -8,14 +8,20 @@ import {
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto } from './dto/update-order.dto';
 import { PrismaService } from '../../prisma/prisma.service';
-import { OrderStatus } from '../../generated/prisma';
-import { Prisma } from '../../generated/prisma';
+import {
+  Prisma,
+  OrderStatus,
+  PaymentStatus,
+  PaymentMethod,
+} from '../../generated/prisma';
 import { InventoryService } from '../inventory/inventory.service';
 import { StockGateService } from '../inventory/stock-gate.service';
 import {
   isRetryablePrismaError,
   handlePrismaError,
 } from '../../prisma/prisma-error.util';
+import { CANCELLATION_REASON_LABELS } from './cancellation-reason';
+import { CancelOrderDto } from './dto/cancel.order.dto';
 
 type TxClient = Prisma.TransactionClient;
 
@@ -334,19 +340,292 @@ export class OrderService {
     return order;
   }
 
-  async updateStatus(orderId: string, dto: UpdateOrderDto) {
+  // Lấy đầy đủ dữ liệu đơn hàng + sản phẩm + danh sách lý do + dự kiến hoàn tiền cho form hủy đơn
+  async getCancelPreview(orderId: string, userId: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
+      include: {
+        items: {
+          include: {
+            productVariant: {
+              include: {
+                product: { select: { id: true, name: true, slug: true } },
+                color: { select: { code: true, name: true, hexCode: true } },
+                size: { select: { code: true, name: true } },
+              },
+            },
+          },
+        },
+        payment: true,
+        cancellation: true,
+      },
     });
 
     if (!order) {
       throw new NotFoundException('Không tìm thấy đơn hàng');
     }
+    if (order.userId !== userId) {
+      throw new ForbiddenException(
+        'Bạn không có quyền thao tác trên đơn hàng này',
+      );
+    }
 
-    return this.prisma.order.update({
-      where: { id: orderId },
-      data: { status: dto.status },
+    const canCancel =
+      (order.status === OrderStatus.PENDING ||
+        order.status === OrderStatus.PROCESSING) &&
+      !order.cancellation;
+
+    const refundPreview = this.calculateRefundPreview(
+      new Date(),
+      order.totalPrice,
+      order.payment?.method,
+      order.payment?.status,
+    );
+
+    return {
+      canCancel,
+      order: {
+        id: order.id,
+        status: order.status,
+        totalPrice: order.totalPrice,
+        receiverName: order.receiverName,
+        phone: order.phone,
+        shippingAddress: order.shippingAddress,
+        createdAt: order.createdAt,
+      },
+      items: order.items.map((item) => ({
+        orderItemId: item.id,
+        productId: item.productVariant.product.id,
+        productName: item.productVariant.product.name,
+        variantId: item.productVariantId,
+        sku: item.productVariant.sku,
+        color: item.productVariant.color.name,
+        size: item.productVariant.size.name,
+        quantity: item.quantity,
+        price: item.price,
+        subtotal: item.price * item.quantity,
+      })),
+      payment: order.payment
+        ? {
+            method: order.payment.method,
+            status: order.payment.status,
+            amount: order.payment.amount,
+          }
+        : null,
+      cancellation: order.cancellation,
+      refundPreview,
+      reasons: Object.entries(CANCELLATION_REASON_LABELS).map(
+        ([code, label]) => ({
+          code,
+          label,
+        }),
+      ),
+    };
+  }
+
+  // Người dùng gửi form hủy đơn (kèm lý do, ảnh/video minh chứng) -> hoàn kho + hẹn hoàn tiền
+  async cancelOrder(orderId: string, userId: string, dto: CancelOrderDto) {
+    const variantIdsToInvalidate: string[] = [];
+
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        // Khóa dòng order để chống 2 request hủy trùng gây hoàn kho 2 lần
+        const locked = await tx.$queryRaw<{ id: string }[]>(
+          Prisma.sql`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`,
+        );
+        if (locked.length === 0) {
+          throw new NotFoundException('Không tìm thấy đơn hàng');
+        }
+
+        const order = await tx.order.findUnique({
+          where: { id: orderId },
+          include: {
+            items: true,
+            payment: true,
+            cancellation: true,
+          },
+        });
+
+        if (!order) {
+          throw new NotFoundException('Không tìm thấy đơn hàng');
+        }
+        if (order.userId !== userId) {
+          throw new ForbiddenException('Bạn không có quyền hủy đơn hàng này');
+        }
+        if (order.status === OrderStatus.CANCELLED || order.cancellation) {
+          throw new BadRequestException('Đơn hàng đã được hủy trước đó');
+        }
+        if (
+          order.status === OrderStatus.SHIPPED ||
+          order.status === OrderStatus.DELIVERED
+        ) {
+          throw new BadRequestException(
+            'Đơn hàng đang giao hoặc đã giao, không thể hủy trực tiếp',
+          );
+        }
+
+        const now = new Date();
+        const refund = this.calculateRefundPreview(
+          now,
+          order.totalPrice,
+          order.payment?.method,
+          order.payment?.status,
+        );
+
+        const updatedOrder = await tx.order.update({
+          where: { id: order.id },
+          data: { status: OrderStatus.CANCELLED },
+        });
+
+        const cancellation = await tx.orderCancellation.create({
+          data: {
+            orderId: order.id,
+            userId,
+            reasonCode: dto.reasonCode,
+            reasonDetail: dto.reasonDetail?.trim() || null,
+            evidenceUrls: dto.evidenceUrls ?? [],
+            refundAmount: refund.refundAmount,
+            refundEtaAt: refund.refundEtaAt,
+            refundWindowText: refund.refundWindowText,
+          },
+        });
+
+        const restoredVariants = await this.restoreOrderInventory(
+          tx,
+          order.items,
+        );
+        variantIdsToInvalidate.push(...restoredVariants);
+
+        return {
+          message: 'Hủy đơn hàng thành công',
+          data: {
+            order: updatedOrder,
+            cancellation: {
+              ...cancellation,
+              reasonLabel: CANCELLATION_REASON_LABELS[dto.reasonCode],
+            },
+            refund,
+          },
+        };
+      });
+
+      // Xóa cache Redis sau khi DB đã commit thành công
+      for (const variantId of new Set(variantIdsToInvalidate)) {
+        await this.stockGate.invalidate(variantId);
+      }
+
+      return result;
+    } catch (error) {
+      if (
+        error instanceof BadRequestException ||
+        error instanceof NotFoundException ||
+        error instanceof ForbiddenException
+      ) {
+        throw error;
+      }
+      handlePrismaError(error);
+    }
+  }
+
+  async updateStatus(orderId: string, dto: UpdateOrderDto) {
+    if (dto.status !== OrderStatus.CANCELLED) {
+      const order = await this.prisma.order.findUnique({
+        where: { id: orderId },
+      });
+      if (!order) {
+        throw new NotFoundException('Không tìm thấy đơn hàng');
+      }
+      return this.prisma.order.update({
+        where: { id: orderId },
+        data: { status: dto.status },
+      });
+    }
+
+    // Nếu Admin/Manager chuyển sang CANCELLED -> cũng hoàn kho và invalidate Redis
+    const variantIdsToInvalidate: string[] = [];
+
+    const updatedOrder = await this.prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ id: string }[]>(
+        Prisma.sql`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`,
+      );
+      if (locked.length === 0) {
+        throw new NotFoundException('Không tìm thấy đơn hàng');
+      }
+
+      const existing = await tx.order.findUnique({
+        where: { id: orderId },
+        include: { items: true },
+      });
+      if (!existing) {
+        throw new NotFoundException('Không tìm thấy đơn hàng');
+      }
+      if (existing.status === OrderStatus.CANCELLED) {
+        return existing;
+      }
+
+      const updated = await tx.order.update({
+        where: { id: orderId },
+        data: { status: OrderStatus.CANCELLED },
+      });
+
+      const restoredVariants = await this.restoreOrderInventory(
+        tx,
+        existing.items,
+      );
+      variantIdsToInvalidate.push(...restoredVariants);
+
+      return updated;
     });
+
+    for (const variantId of new Set(variantIdsToInvalidate)) {
+      await this.stockGate.invalidate(variantId);
+    }
+
+    return updatedOrder;
+  }
+
+  private async restoreOrderInventory(
+    tx: TxClient,
+    items: { productVariantId: string; quantity: number }[],
+  ): Promise<string[]> {
+    const restoredVariantIds: string[] = [];
+    for (const item of items) {
+      await tx.inventory.updateMany({
+        where: { productVariantId: item.productVariantId },
+        data: { stock: { increment: item.quantity } },
+      });
+      restoredVariantIds.push(item.productVariantId);
+    }
+    return restoredVariantIds;
+  }
+
+  private calculateRefundPreview(
+    now: Date,
+    totalPrice: number,
+    paymentMethod?: PaymentMethod,
+    paymentStatus?: PaymentStatus,
+  ) {
+    const isPaidOnline =
+      paymentStatus === PaymentStatus.SUCCESS &&
+      paymentMethod !== undefined &&
+      paymentMethod !== PaymentMethod.COD;
+
+    if (!isPaidOnline) {
+      return {
+        refundRequired: false,
+        refundAmount: 0,
+        refundEtaAt: null,
+        refundWindowText: 'Không phát sinh hoàn tiền',
+      };
+    }
+
+    const refundWindowHours = 48;
+    return {
+      refundRequired: true,
+      refundAmount: totalPrice,
+      refundEtaAt: new Date(now.getTime() + refundWindowHours * 60 * 60 * 1000),
+      refundWindowText: 'Trong vòng 24 - 48 giờ làm việc',
+    };
   }
 
   private async withOrderLock<T>(

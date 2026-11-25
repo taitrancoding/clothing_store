@@ -17,7 +17,7 @@ import { Roles, Role } from '../auth/decorators/roles.decorator';
 import { CurrentActor } from '../users/identity/current-actor.decorator';
 import { Actor } from '../users/identity/actor';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
-
+import { CancelOrderDto } from './dto/cancel.order.dto';
 @ApiTags('Orders')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)
@@ -54,6 +54,28 @@ export class OrderController {
     @Query('status') status?: string,
   ) {
     return this.orderService.getShopOrders(actor.id, { page, limit, status });
+  }
+
+  @Get(':id/cancel-preview')
+  @ApiOperation({
+    summary:
+      'Lấy thông tin đơn hàng, sản phẩm, lý do và dự kiến hoàn tiền cho form hủy đơn',
+  })
+  getCancelPreview(@CurrentActor() actor: Actor, @Param('id') id: string) {
+    return this.orderService.getCancelPreview(id, actor.id);
+  }
+
+  @Post(':id/cancel')
+  @ApiOperation({
+    summary:
+      'Gửi yêu cầu hủy đơn hàng kèm lý do, minh chứng ảnh/video và hoàn kho',
+  })
+  cancelOrder(
+    @CurrentActor() actor: Actor,
+    @Param('id') id: string,
+    @Body() dto: CancelOrderDto,
+  ) {
+    return this.orderService.cancelOrder(id, actor.id, dto);
   }
 
   @Patch(':id/status')
