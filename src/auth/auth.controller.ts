@@ -9,7 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Actor } from '../users/identity/actor';
 import { CurrentActor } from '../users/identity/current-actor.decorator';
@@ -36,6 +36,12 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 @Controller('auth')
 @ApiTags('Auth')
+@ApiHeader({
+  name: 'X-Shoppi-Client',
+  description: 'Bắt buộc là "web" cho các endpoint được bảo vệ CSRF',
+  required: false,
+  schema: { default: 'web' },
+})
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
