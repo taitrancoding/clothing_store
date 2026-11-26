@@ -250,4 +250,65 @@ export class InventoryService {
     });
     return inventory?.stock ?? 0;
   }
+
+  /**
+   * Hoàn kho khi hủy đơn. PHẢI gọi bên trong transaction (truyền `tx`) để việc
+   * đổi trạng thái đơn / ghi lý do hủy và cộng lại tồn kho cùng thành công
+   * hoặc cùng rollback.
+   */
+  async restoreStock(
+    tx: TxClient,
+    variantId: string,
+    quantity: number,
+  ): Promise<void> {
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      throw new Error(`Số lượng hoàn kho không hợp lệ: ${quantity}`);
+    }
+
+    const safeQuantity = Math.min(quantity, MAX_STOCK_PER_VARIANT);
+
+    const updated = await tx.inventory.updateMany({
+      where: {
+        productVariantId: variantId,
+        stock: { lte: MAX_STOCK_PER_VARIANT - safeQuantity },
+      },
+      data: { stock: { increment: safeQuantity } },
+    });
+
+    if (updated.count === 1) {
+      return;
+    }
+
+    const existing = await tx.inventory.findUnique({
+      where: { productVariantId: variantId },
+      select: { id: true },
+    });
+
+    if (!existing) {
+      try {
+        await tx.inventory.create({
+          data: {
+            productVariantId: variantId,
+            stock: safeQuantity,
+          },
+        });
+        return;
+      } catch (error) {
+        const rowAlreadyExists =
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002';
+        if (!rowAlreadyExists) throw error;
+      }
+    }
+
+    // Dòng đã tồn tại nhưng chạm trần MAX_STOCK_PER_VARIANT -> kẹp ở mức tối đa
+    await tx.inventory.updateMany({
+      where: { productVariantId: variantId },
+      data: { stock: MAX_STOCK_PER_VARIANT },
+    });
+
+    this.logger.warn(
+      `Hoàn kho chạm trần tối đa (${MAX_STOCK_PER_VARIANT}) cho biến thể ${variantId} (quantity=${quantity})`,
+    );
+  }
 }
