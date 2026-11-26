@@ -23,14 +23,14 @@ model User {
   status          UserStatus @default(ACTIVE)
   emailVerifiedAt DateTime?  @map("email_verified_at")
 
-  shop            Shop?
+  shop          Shop?
   addresses     Address[]
   refreshTokens RefreshToken[]
   authSessions  AuthSession[]
   otps          AuthOtp[]
 
-  cart          Cart?
-  order         Order[]
+  cart  Cart?
+  order Order[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -39,23 +39,22 @@ model User {
 }
 
 model Address {
-  id     String                   @id @default(uuid())
-  userId String                   @map("user_id")
+  id     String @id @default(uuid())
+  userId String @map("user_id")
 
-  receiverName String             @map("receiver_name")
+  receiverName String  @map("receiver_name")
   phone        String
   line1        String
   ward         String?
   district     String?
   province     String?
-  postalCode   String?           @map("postal_code")
+  postalCode   String? @map("postal_code")
   isDefault    Boolean @default(false) @map("is_default")
 
-  createdAt    DateTime         @default(now()) @map("created_at")
-  updatedAt    DateTime         @updatedAt @map("updated_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-
 
   @@map("addresses")
 }
@@ -161,14 +160,14 @@ enum CatalogLookupStatus {
 }
 
 model Category {
-  id        String              @id @default(uuid())
-  name      String
-  slug      String              @unique
-  description     String?
-  status    CatalogLookupStatus @default(ACTIVE)
-  sortOrder Int                 @default(0) @map("sort_order")
-  createdAt DateTime            @default(now()) @map("created_at")
-  updatedAt DateTime            @updatedAt @map("updated_at")
+  id          String              @id @default(uuid())
+  name        String
+  slug        String              @unique
+  description String?
+  status      CatalogLookupStatus @default(ACTIVE)
+  sortOrder   Int                 @default(0) @map("sort_order")
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
 
   products Product[]
 
@@ -177,15 +176,15 @@ model Category {
 }
 
 model Brand {
-  id        String              @id @default(uuid())
-  name      String
-  logo      String?
-  slug      String              @unique
-  description    String?
-  status    CatalogLookupStatus @default(ACTIVE)
-  sortOrder Int                 @default(0) @map("sort_order")
-  createdAt DateTime            @default(now()) @map("created_at")
-  updatedAt DateTime            @updatedAt @map("updated_at")
+  id          String              @id @default(uuid())
+  name        String
+  logo        String?
+  slug        String              @unique
+  description String?
+  status      CatalogLookupStatus @default(ACTIVE)
+  sortOrder   Int                 @default(0) @map("sort_order")
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
 
   products Product[]
 
@@ -225,9 +224,9 @@ model Color {
 }
 
 model Product {
-  id          String        @id @default(uuid())
-  shopId      String        @map("shop_id")
-  shop        Shop          @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  id     String @id @default(uuid())
+  shopId String @map("shop_id")
+  shop   Shop   @relation(fields: [shopId], references: [id], onDelete: Cascade)
 
   name        String
   slug        String        @unique
@@ -239,8 +238,8 @@ model Product {
   createdAt   DateTime      @default(now()) @map("created_at")
   updatedAt   DateTime      @updatedAt @map("updated_at")
 
-  category Category        @relation(fields: [categoryId], references: [id], onDelete: Restrict)
-  brand    Brand           @relation(fields: [brandId], references: [id], onDelete: Restrict)
+  category Category         @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brand    Brand            @relation(fields: [brandId], references: [id], onDelete: Restrict)
   variants ProductVariant[]
   images   ProductImage[]
 
@@ -267,9 +266,9 @@ model ProductVariant {
   size    Size    @relation(fields: [sizeId], references: [id], onDelete: Restrict)
   color   Color   @relation(fields: [colorId], references: [id], onDelete: Restrict)
 
-  inventory      Inventory?
-  cartItems      CartItem[]
-  orderItems     OrderItem[]
+  inventory  Inventory?
+  cartItems  CartItem[]
+  orderItems OrderItem[]
 
   @@unique([productId, sizeId, colorId])
   @@index([productId, status])
@@ -296,31 +295,30 @@ model ProductImage {
 }
 
 model Cart {
-  id                String               @id @default(uuid())
-  userId            String               @unique //mỗi user chỉ có 1 giỏ hàng duy nhất
-  user              User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
-  items             CartItem[]
-  createdAt         DateTime             @default(now())
-  updatedAt         DateTime             @updatedAt
+  id        String     @id @default(uuid())
+  userId    String     @unique //mỗi user chỉ có 1 giỏ hàng duy nhất
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items     CartItem[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
 
   @@map("carts")
 }
 
 model CartItem {
-  id                String               @id @default(uuid())
-  cartId            String
-  cart              Cart                 @relation(fields: [cartId], references: [id], onDelete:  Cascade )
-  productVariant    ProductVariant       @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
-  productVariantId  String               @map("product_variant_id")
-  quantity          Int                  @default(1)
-  createdAt         DateTime             @default(now())
-  updatedAt         DateTime             @updatedAt
+  id               String         @id @default(uuid())
+  cartId           String
+  cart             Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  productVariant   ProductVariant @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
+  productVariantId String         @map("product_variant_id")
+  quantity         Int            @default(1)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
 
   // Đảm bảo trong 1 giỏ hàng không bị trùng sản phẩm (nếu trùng thì tăng quantity)
   @@unique([cartId, productVariantId])
   @@map("cart_items")
 }
-
 
 enum OrderStatus {
   PENDING
@@ -331,43 +329,42 @@ enum OrderStatus {
 }
 
 model Order {
-  id                 String             @id @default(uuid())
-  userId             String             @map("userId")
-  user               User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+  id     String @id @default(uuid())
+  userId String @map("userId")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
 
-  totalPrice         Int                @map("total_price")
-  status             OrderStatus        @default(PENDING)
+  totalPrice Int         @map("total_price")
+  status     OrderStatus @default(PENDING)
 
   // Thông tin giao hàng snapshot tại thời điểm đặt đơn
-  receiverName       String             @map("receiver_name")
-  phone              String
-  shippingAddress    String             @map("shipping_address")
+  receiverName    String @map("receiver_name")
+  phone           String
+  shippingAddress String @map("shipping_address")
 
-  items              OrderItem[]
-  createdAt          DateTime           @default(now()) @map("created_at")
-  updatedAt          DateTime           @updatedAt @map("updated_at")
+  items     OrderItem[]
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
 
-  payment            Payment?
-  cancellation       OrderCancellation?
+  payment      Payment?
+  cancellation OrderCancellation?
 
   @@index([userId])
   @@map("orders")
 }
 
 model OrderItem {
-  id                 String             @id @default(uuid())
-  orderId            String             @map("order_id")
-  order              Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  id      String @id @default(uuid())
+  orderId String @map("order_id")
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
-  productVariantId   String             @map("product_variant_id")
-  productVariant     ProductVariant     @relation(fields: [productVariantId], references: [id], onDelete: Restrict)
+  productVariantId String         @map("product_variant_id")
+  productVariant   ProductVariant @relation(fields: [productVariantId], references: [id], onDelete: Restrict)
 
-  quantity           Int
-  price              Int
+  quantity Int
+  price    Int
 
-  createdAt          DateTime           @default(now()) @map("created_at")
-  updatedAt          DateTime           @updatedAt @map("updated_at")
-
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("order_items")
 }
@@ -388,24 +385,24 @@ enum CancellationStatus {
 }
 
 model OrderCancellation {
-  id                  String             @id @default(uuid())
-  orderId             String             @unique @map("order_id")
-  order               Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  userId              String             @map("user_id")
+  id      String @id @default(uuid())
+  orderId String @unique @map("order_id")
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  userId  String @map("user_id")
 
-  reasonCode          CancellationReason  @map("reason_code")
-  reasonDetail         String?            @map("reason_detail") @db.Text
-  evidenceUrls        String[]           @map("evidence_urls") // Lưu URL ảnh / video đã upload
-  status              CancellationStatus @default(PENDING_REVIEW)
+  reasonCode   CancellationReason @map("reason_code")
+  reasonDetail String?            @map("reason_detail") @db.Text
+  evidenceUrls String[]           @map("evidence_urls") // Lưu URL ảnh / video đã upload
+  status       CancellationStatus @default(PENDING_REVIEW)
 
   // Thông tin hoàn tiền
-  refundAmount        Int?               @map("refund_amount")
-  refundEtaAt        DateTime?           @map("refund_eta_at") // Mốc dự kiến hoàn tiền xong
-  refundWindowText    String?            @map("refund_window_text") // Ví dụ: "24-48 giờ làm việc" hoặc "3-5 ngày làm việc"
-  adminNote           String?            @map("admin_note")
+  refundAmount     Int?      @map("refund_amount")
+  refundEtaAt      DateTime? @map("refund_eta_at") // Mốc dự kiến hoàn tiền xong
+  refundWindowText String?   @map("refund_window_text") // Ví dụ: "24-48 giờ làm việc" hoặc "3-5 ngày làm việc"
+  adminNote        String?   @map("admin_note")
 
-  createdAt           DateTime           @default(now()) @map("created_at")
-  updatedAt           DateTime           @updatedAt @map("updated_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([userId])
   @@map("order_cancellations")
@@ -418,21 +415,23 @@ enum ShopStatus {
 }
 
 model Shop {
-  id                 String                   @id @default(uuid())
-  userId             String                   @unique @map("user_id")
-  user               User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id     String @id @default(uuid())
+  userId String @unique @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  name               String                   @unique
-  slug               String                   @unique
-  logo               String?
-  description        String?                  @db.Text
-  status             ShopStatus               @default(ACTIVE)
-  
-  products           Product[]
+  name        String     @unique
+  slug        String     @unique
+  logo        String?
+  description String?    @db.Text
+  status      ShopStatus @default(ACTIVE)
 
-  createdAt          DateTime                 @default(now()) @map("created_at")
-  updatedAt          DateTime                 @updatedAt @map("updated_at")
+  products       Product[]
+  commissionRate Float        @default(0.05) @map("commission_rate") //VD:  0.05 = 5%
+  bankAccount    BankAccount?
+  payouts        ShopPayout[]
 
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([status])
   @@map("shops")
@@ -453,29 +452,92 @@ enum PaymentStatus {
 }
 
 model Payment {
-  id                   String                           @id @default(uuid())
-  orderId              String                           @unique
-  order                Order                            @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  amount               Float
-  method               PaymentMethod                    @default(BANK_TRANSFER)
-  status               PaymentStatus                    @default(PENDING)
-  transactionNo        String?
-  qrCodeUrl            String?
-  createdAt            DateTime                         @default(now())
-  updatedAt            DateTime                         @updatedAt
+  id            String        @id @default(uuid())
+  orderId       String        @unique
+  order         Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  amount        Float
+  method        PaymentMethod @default(BANK_TRANSFER)
+  status        PaymentStatus @default(PENDING)
+  transactionNo String?
+  qrCodeUrl     String?
+
+  paymentCode   String?     @unique @map("payment_code")
+  commissionFee Int         @default(0) @map("commission_fee")
+  shopNetAmount Int         @default(0) @map("shop_net_amount")
+  proofImageUrl String?     @map("proof_image_url")
+  paidAt        DateTime?   @map("paid_at")
+  refundedAt    DateTime?   @map("refunded_at")
+  payoutId      String?     @map("payout_id")
+  payout        ShopPayout? @relation(fields: [payoutId], references: [id])
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+}
+
+enum BankAccountOwnerType {
+  PLATFORM // Tài khoản admin
+  SHOP // Tài khoản ngân hàng Seller
+}
+
+enum PayoutStatus {
+  PENDING
+  COMPLETED
+  REJECTED
+}
+
+model BankAccount {
+  id        String               @id @default(uuid())
+  ownerType BankAccountOwnerType @map("owner_type")
+  shopId    String?              @unique @map("shop_id")
+  shop      Shop?                @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  bankCode      String  @map("bank_code") // VD: MB, VCB, TCB, ACB
+  bankName      String  @map("bank_name")
+  accountNumber String  @map("account_number")
+  accountName   String  @map("account_name")
+  qrImageUrl    String? @map("qr_image_url") // Ảnh QR upload (tùy chọn)
+  isActive      Boolean @default(true) @map("is_active")
+
+  createdAt DateTime     @default(now()) @map("created_at")
+  updatedAt DateTime     @updatedAt @map("updated_at")
+  payouts   ShopPayout[]
+
+  @@index([ownerType])
+  @@map("bank_accounts")
+}
+
+model ShopPayout {
+  id            String      @id @default(uuid())
+  shopId        String      @map("shop_id")
+  shop          Shop        @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  bankAccountId String      @map("bank_account_id")
+  bankAccount   BankAccount @relation(fields: [bankAccountId], references: [id])
+
+  grossAmount   Int          @map("gross_amount") // Tổng doanh thu các đơn giao thành công trong đợt
+  commissionFee Int          @map("commission_fee") // Tổng phí hoa hồng sàn giữ lại
+  netAmount     Int          @map("net_amount") // Tiền thực chuyển cho Seller
+  referenceCode String?      @map("reference_code") // Mã giao dịch chuyển khoản của Admin
+  proofImageUrl String?      @map("proof_image_url") // Ảnh biên lai chuyển trả lợi nhuận
+  status        PayoutStatus @default(PENDING)
+  paidAt        DateTime?    @map("paid_at")
+  note          String?      @db.Text
+
+  payments  Payment[]
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@index([shopId, status])
+  @@map("shop_payouts")
 }
 
 model Inventory {
   id               String         @id @default(uuid())
   productVariantId String         @unique @map("product_variant_id")
   productVariant   ProductVariant @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
-  
-  stock            Int            @default(0)
 
-  createdAt        DateTime       @default(now()) @map("created_at")
-  updatedAt        DateTime       @updatedAt @map("updated_at")
+  stock Int @default(0)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("inventories")
 }
-
-
