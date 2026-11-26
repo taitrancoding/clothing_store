@@ -584,21 +584,6 @@ export class OrderService {
     return updatedOrder;
   }
 
-  private async restoreOrderInventory(
-    tx: TxClient,
-    items: { productVariantId: string; quantity: number }[],
-  ): Promise<string[]> {
-    const restoredVariantIds: string[] = [];
-    for (const item of items) {
-      await tx.inventory.updateMany({
-        where: { productVariantId: item.productVariantId },
-        data: { stock: { increment: item.quantity } },
-      });
-      restoredVariantIds.push(item.productVariantId);
-    }
-    return restoredVariantIds;
-  }
-
   private calculateRefundPreview(
     now: Date,
     totalPrice: number,
@@ -653,5 +638,21 @@ export class OrderService {
       }
     }
     throw lastError;
+  }
+
+  private async restoreOrderInventory(
+    tx: TxClient,
+    items: { productVariantId: string; quantity: number }[],
+  ): Promise<string[]> {
+    const restoredVariantIds: string[] = [];
+    for (const item of items) {
+      await this.inventory.restoreStock(
+        tx,
+        item.productVariantId,
+        item.quantity,
+      );
+      restoredVariantIds.push(item.productVariantId);
+    }
+    return restoredVariantIds;
   }
 }
