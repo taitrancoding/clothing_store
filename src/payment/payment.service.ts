@@ -15,6 +15,9 @@ import {
 import { handlePrismaError } from '../../prisma/prisma-error.util';
 import { UpsertBankAccountDto } from './dto/upsert-bank-account.dto';
 import { buildVietQrUrl, calculateSplitAmounts } from './vietqr.util';
+import { PayoutStatus } from '../../generated/prisma';
+import { CreatePayoutDto } from './dto/create-payout.dto';
+import { CompletePayoutDto } from './dto/complete-payout.dto';
 
 @Injectable()
 export class PaymentService {
@@ -344,5 +347,321 @@ export class PaymentService {
       );
     }
     return shop;
+  }
+
+  // --- 5. ĐỐI SOÁT DOANH THU & CHI TRẢ LỢI NHUẬN CHO SHOP (SHOP PAYOUT) ---
+
+  // Xem shop có bao nhiêu đơn hoàn tất mà chưa trả tiền
+  async getShopSettlementSummary(userId: string) {
+    const shop = await this.requireActiveShop(userId);
+    return this.buildShopSettlementSummary(shop.id);
+  }
+
+  // Admin xem có bao nhiêu đơn chưa trả tiền
+  async getAdminShopSettlementSummary(shopId: string) {
+    const shop = await this.prisma.shop.findUnique({ where: { id: shopId } });
+    if (!shop) {
+      throw new NotFoundException('Không tìm thấy cửa hàng');
+    }
+    return this.buildShopSettlementSummary(shop.id);
+  }
+
+  // Lấy danh sách lịch sử thanh toán
+  async listShopPayouts(userId: string) {
+    const shop = await this.requireActiveShop(userId);
+    const payouts = await this.prisma.shopPayout.findMany({
+      where: { shopId: shop.id },
+      include: {
+        bankAccount: true,
+        _count: { select: { payments: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return {
+      message: 'Lấy danh sách đợt chi trả của cửa hàng thành công',
+      data: payouts,
+    };
+  }
+
+  // Admin lấy toàn bộ lịch sử giao dịch của các shop
+  async listAdminPayouts(shopId?: string) {
+    const payouts = await this.prisma.shopPayout.findMany({
+      where: shopId ? { shopId } : undefined,
+      include: {
+        shop: { select: { id: true, name: true, slug: true } },
+        bankAccount: true,
+        _count: { select: { payments: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return {
+      message: 'Lấy danh sách đợt chi trả thành công',
+      data: payouts,
+    };
+  }
+
+  // Tạo chuyển tiền cho các shop
+  async createShopPayout(shopId: string, dto: CreatePayoutDto) {
+    try {
+      const created = await this.prisma.$transaction(async (tx) => {
+        // khóa dòng dữ liệu
+        const lockedShop = await tx.$queryRaw<{ id: string }[]>(
+          Prisma.sql`SELECT id FROM shops WHERE id = ${shopId} FOR UPDATE`,
+        );
+        if (lockedShop.length === 0) {
+          throw new NotFoundException('không tìm thấy cửa hàng');
+        }
+
+        const shop = await tx.shop.findUnique({
+          where: { id: shopId },
+          include: { bankAccount: true },
+        });
+        if (!shop) {
+          throw new NotFoundException('không tìm thấy cửa hàng');
+        }
+        if (!shop.bankAccount || !shop.bankAccount.isActive) {
+          throw new BadRequestException(
+            'Cửa hàng chưa cấu hình tài khoản ngân hàng nhận đối soát đang hoạt động',
+          );
+        }
+
+        const eligiblePayments = await this.findEligiblePaymentsForShop(
+          tx,
+          shop.id,
+        );
+
+        if (eligiblePayments.length === 0) {
+          throw new BadRequestException(
+            'Hiện không có đơn hàng đủ điều kiện để tạo đợt chi trả',
+          );
+        }
+
+        const totals = this.sumPayments(eligiblePayments, shop.commissionRate);
+        if (totals.netAmount <= 0) {
+          throw new BadRequestException(
+            'Số tiền thực nhận của đợt chi trả phải lớn hơn 0',
+          );
+        }
+
+        const payout = await tx.shopPayout.create({
+          data: {
+            shopId: shop.id,
+            bankAccountId: shop.bankAccount.id,
+            grossAmount: totals.grossAmount,
+            commissionFee: totals.commissionFee,
+            netAmount: totals.netAmount,
+            status: PayoutStatus.PENDING,
+            note: dto.note?.trim() || null,
+          },
+          include: { bankAccount: true },
+        });
+        await tx.payment.updateMany({
+          where: { id: { in: eligiblePayments.map((p) => p.id) } },
+          data: { payoutId: payout.id },
+        });
+
+        return {
+          payout,
+          eligibleCount: eligiblePayments.length,
+        };
+      });
+
+      const transferContent = `PAYOUT ${created.payout.id
+        .replace(/-/g, '')
+        .substring(0, 8)
+        .toUpperCase()}`;
+
+      const dynamicQrUrl = buildVietQrUrl({
+        bankCode: created.payout.bankAccount.bankCode,
+        accountNumber: created.payout.bankAccount.accountNumber,
+        accountName: created.payout.bankAccount.accountName,
+        amount: created.payout.netAmount,
+        addInfo: transferContent,
+      });
+
+      return {
+        message: 'Tạo đợt chi trả cho cửa hàng thành công',
+        data: {
+          payout: created.payout,
+          eligibleOrdersCount: created.eligibleCount,
+          payoutTransferInfo: {
+            bankCode: created.payout.bankAccount.bankCode,
+            bankName: created.payout.bankAccount.bankName,
+            accountNumber: created.payout.bankAccount.accountNumber,
+            accountName: created.payout.bankAccount.accountName,
+            amount: created.payout.netAmount,
+            transferContent,
+            dynamicQrUrl,
+            uploadedQrImageUrl: created.payout.bankAccount.qrImageUrl ?? null,
+          },
+        },
+      };
+    } catch (error) {
+      if (
+        error instanceof BadRequestException ||
+        error instanceof NotFoundException ||
+        error instanceof ForbiddenException
+      ) {
+        throw error;
+      }
+      handlePrismaError(error);
+    }
+  }
+
+  // xác nhận chuyển tiền
+  async completeShopPayout(payoutId: string, dto: CompletePayoutDto) {
+    try {
+      const payout = await this.prisma.$transaction(async (tx) => {
+        const locked = await tx.$queryRaw<{ id: string }[]>(
+          Prisma.sql`SELECT id FROM shop_payouts WHERE id = ${payoutId} FOR UPDATE`,
+        );
+        if (locked.length === 0) {
+          throw new NotFoundException('Không tìm thấy đợt chi trả');
+        }
+
+        const current = await tx.shopPayout.findUnique({
+          where: { id: payoutId },
+        });
+        if (!current) {
+          throw new NotFoundException('Không tìm thấy đợt chi trả');
+        }
+        if (current.status === PayoutStatus.COMPLETED) {
+          throw new BadRequestException('Đợt chi trả này đã hoàn tất trước đó');
+        }
+
+        return tx.shopPayout.update({
+          where: { id: payoutId },
+          data: {
+            status: PayoutStatus.COMPLETED,
+            paidAt: new Date(),
+            referenceCode: dto.referenceCode?.trim() || current.referenceCode,
+            proofImageUrl: dto.proofImageUrl?.trim() || current.proofImageUrl,
+            note: dto.note?.trim() || current.note,
+          },
+          include: {
+            bankAccount: true,
+            payments: {
+              select: {
+                id: true,
+                orderId: true,
+                amount: true,
+                commissionFee: true,
+                shopNetAmount: true,
+              },
+            },
+          },
+        });
+      });
+
+      return {
+        message: 'Xác nhận đã chuyển trả lợi nhuận cho cửa hàng thành công',
+        data: payout,
+      };
+    } catch (error) {
+      if (
+        error instanceof BadRequestException ||
+        error instanceof NotFoundException ||
+        error instanceof ForbiddenException
+      ) {
+        throw error;
+      }
+      handlePrismaError(error);
+    }
+  }
+
+  private async buildShopSettlementSummary(shopId: string) {
+    const shop = await this.prisma.shop.findUnique({
+      where: { id: shopId },
+      select: { id: true, name: true, commissionRate: true, bankAccount: true },
+    });
+    if (!shop) {
+      throw new NotFoundException('Không tìm thấy cửa hàng');
+    }
+
+    const eligiblePayments = await this.findEligiblePaymentsForShop(
+      this.prisma,
+      shop.id,
+    );
+    const totals = this.sumPayments(eligiblePayments, shop.commissionRate);
+
+    return {
+      message: 'Lấy tổng hợp doanh thu chờ đối soát thành công',
+      data: {
+        shopId: shop.id,
+        shopName: shop.name,
+        commissionRate: shop.commissionRate,
+        hasActiveBankAccount: Boolean(shop.bankAccount?.isActive),
+        bankAccount: shop.bankAccount,
+        eligibleOrdersCount: eligiblePayments.length,
+        summary: totals,
+        orders: eligiblePayments.map((p) => ({
+          orderId: p.orderId,
+          paymentId: p.id,
+          paymentCode: p.paymentCode,
+          grossAmount: Math.round(p.amount),
+          commissionFee: p.commissionFee,
+          shopNetAmount: p.shopNetAmount,
+          paidAt: p.paidAt,
+        })),
+      },
+    };
+  }
+
+  // Lọc các giao dịch đủ điều kiện trả tiền cho shop
+  private async findEligiblePaymentsForShop(
+    db: Prisma.TransactionClient | PrismaService,
+    shopId: string,
+  ) {
+    return db.payment.findMany({
+      where: {
+        status: PaymentStatus.SUCCESS,
+        payoutId: null,
+        order: {
+          status: OrderStatus.DELIVERED,
+          cancellation: null,
+          items: {
+            some: {
+              productVariant: {
+                product: { shopId },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  // Tổng tiền hàng
+  private sumPayments(
+    payments: {
+      amount: number;
+      commissionFee: number;
+      shopNetAmount: number;
+    }[],
+    fallbackRate: number,
+  ) {
+    let grossAmount = 0;
+    let commissionFee = 0;
+    let netAmount = 0;
+
+    for (const p of payments) {
+      const split = calculateSplitAmounts(p.amount, fallbackRate);
+      const itemGross = Math.round(p.amount);
+      const itemFee =
+        p.commissionFee > 0 ? p.commissionFee : split.commissionFee;
+      const itemNet =
+        p.shopNetAmount > 0
+          ? p.shopNetAmount
+          : Math.max(0, itemGross - itemFee);
+
+      grossAmount += itemGross;
+      commissionFee += itemFee;
+      netAmount += itemNet;
+    }
+
+    return { grossAmount, commissionFee, netAmount };
   }
 }

@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -18,7 +19,8 @@ import { CurrentActor } from '../users/identity/current-actor.decorator';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { UpsertBankAccountDto } from './dto/upsert-bank-account.dto';
 import { PaymentService } from './payment.service';
-
+import { CreatePayoutDto } from './dto/create-payout.dto';
+import { CompletePayoutDto } from './dto/complete-payout.dto';
 @ApiTags('Payments')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)
@@ -84,5 +86,70 @@ export class PaymentController {
     @Body('transactionNo') transactionNo: string,
   ) {
     return this.paymentService.confirmPayment(orderId, transactionNo);
+  }
+
+  @Get('shop/settlement-summary')
+  @UseGuards(RolesGuard)
+  @Roles(Role.SELLER)
+  @ApiOperation({
+    summary: 'Seller xem tổng hợp doanh thu đơn đã giao chờ chi trả',
+  })
+  getShopSettlementSummary(@CurrentActor() actor: Actor) {
+    return this.paymentService.getShopSettlementSummary(actor.id);
+  }
+
+  @Get('shop/payouts')
+  @UseGuards(RolesGuard)
+  @Roles(Role.SELLER)
+  @ApiOperation({ summary: 'Seller xem lịch sử các đợt chi trả lợi nhuận' })
+  listShopPayouts(@CurrentActor() actor: Actor) {
+    return this.paymentService.listShopPayouts(actor.id);
+  }
+
+  @Get('admin/shops/:shopId/settlement-summary')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'Admin xem tổng hợp doanh thu chờ đối soát của 1 shop',
+  })
+  getAdminShopSettlementSummary(
+    @Param('shopId', new ParseUUIDPipe()) shopId: string,
+  ) {
+    return this.paymentService.getAdminShopSettlementSummary(shopId);
+  }
+
+  @Get('admin/payouts')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Admin xem danh sách các đợt chi trả cho shop' })
+  listAdminPayouts(@Query('shopId') shopId?: string) {
+    return this.paymentService.listAdminPayouts(shopId);
+  }
+
+  @Post('admin/shops/:shopId/payouts')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Admin tạo đợt chi trả lợi nhuận cho shop và lấy mã VietQR chuyển tiền',
+  })
+  createShopPayout(
+    @Param('shopId', new ParseUUIDPipe()) shopId: string,
+    @Body() dto: CreatePayoutDto,
+  ) {
+    return this.paymentService.createShopPayout(shopId, dto);
+  }
+
+  @Patch('admin/payouts/:payoutId/complete')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'Admin xác nhận đã chuyển khoản lợi nhuận cho shop',
+  })
+  completeShopPayout(
+    @Param('payoutId', new ParseUUIDPipe()) payoutId: string,
+    @Body() dto: CompletePayoutDto,
+  ) {
+    return this.paymentService.completeShopPayout(payoutId, dto);
   }
 }
