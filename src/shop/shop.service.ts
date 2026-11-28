@@ -51,7 +51,7 @@ export class ShopService {
             slug,
             description: dto.description,
             logo: dto.logo,
-            status: 'ACTIVE',
+            status: ShopStatus.PENDING,
           },
         });
 
@@ -156,19 +156,32 @@ export class ShopService {
   }
 
   async adminUpdateShopStatus(shopId: string, status: ShopStatus) {
-    const shop = await this.prisma.shop.findUnique({ where: { id: shopId } });
-    if (!shop) {
-      throw new NotFoundException('Không tìm thấy cửa hàng');
-    }
+    return this.prisma.$transaction(async (tx) => {
+      const shop = await this.prisma.shop.findUnique({ where: { id: shopId } });
+      if (!shop) {
+        throw new NotFoundException('Không tìm thấy cửa hàng');
+      }
 
-    const updated = await this.prisma.shop.update({
-      where: { id: shopId },
-      data: { status },
+      const updated = await tx.shop.update({
+        where: { id: shopId },
+        data: { status },
+      });
+
+      if (status === ShopStatus.ACTIVE) {
+        const user = await tx.user.findUnique({ where: { id: shop.userId } });
+        const currentRoles = user?.roles || [];
+        if (!currentRoles.includes('SELLER' as any)) {
+          await tx.user.update({
+            where: { id: shop.userId },
+            data: { roles: [...currentRoles, 'SELLER' as any] },
+          });
+        }
+      }
+
+      return {
+        message: `Đã cập nhật trạng thái cửa hàng thành ${status}`,
+        data: updated,
+      };
     });
-
-    return {
-      message: `Đã cập nhật trạng thái cửa hàng thành ${status}`,
-      data: updated,
-    };
   }
 }
