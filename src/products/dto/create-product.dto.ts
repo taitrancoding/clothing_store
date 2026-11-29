@@ -45,7 +45,7 @@ export class CreateProductImageDto {
 
   @IsInt({ message: 'primarySlot phải là số nguyên' })
   @IsOptional()
-  primarySlot: number;
+  primarySlot?: number;
 }
 
 export class CreateProductDto {

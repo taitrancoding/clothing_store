@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -68,20 +69,24 @@ export class ProductService {
 
         // tạo danh sách variants
         if (dto.variants && dto.variants.length > 0) {
-          // chuẩn bị dữ liệu mảng variants, gắn thêm productId vừa tạo vào từng item
-          const variantData = dto.variants.map((variant, index) => ({
-            productId: product.id,
-            sizeId: variant.sizeId,
-            colorId: variant.colorId,
-            price: variant.price,
-            // tự dộng sinh mã SKU độc lập để không bị lỗi thiếu trường bắt buộc
-            sku: `SKU-${product.id.slice(0, 6)}-${index}-${Date.now()}`,
-          }));
+          for (const [index, variant] of dto.variants.entries()) {
+            const createdVariant = await tx.productVariant.create({
+              data: {
+                productId: product.id,
+                sizeId: variant.sizeId,
+                colorId: variant.colorId,
+                price: variant.price,
+                sku: `SKU-${product.id.slice(0, 6)}-${index}-${Date.now()}`,
+              },
+            });
 
-          // dùng createMany để thêm nhiều variant tối ưu
-          await tx.productVariant.createMany({
-            data: variantData,
-          });
+            await tx.inventory.create({
+              data: {
+                productVariantId: createdVariant.id,
+                stock: variant.stock,
+              },
+            });
+          }
         }
 
         // Tạo danh sách hình ảnh
@@ -98,13 +103,32 @@ export class ProductService {
             data: imageData,
           });
         }
-        return product;
+        return tx.product.findUnique({
+          where: { id: product.id },
+          include: {
+            images: { orderBy: { sortOrder: 'asc' } },
+            variants: {
+              include: {
+                size: true,
+                color: true,
+                inventory: true,
+              },
+            },
+          },
+        });
       });
       return {
         message: 'Tao sân phẩm thành công ',
         data: newProduct,
       };
     } catch (error) {
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof NotFoundException ||
+        error instanceof BadRequestException
+      ) {
+        throw error;
+      }
       handlePrismaError(error);
     }
   }
@@ -232,7 +256,7 @@ export class ProductService {
     await this.verifyProductOwnership(userId, productId);
 
     try {
-      let newSlug = undefined;
+      let newSlug: string | undefined;
       if (dto.name) {
         const baseSlug = slugify(dto.name, {
           lower: true,
@@ -257,7 +281,7 @@ export class ProductService {
       }
 
       const updatedProduct = await this.prisma.$transaction(async (tx) => {
-        const product = await tx.product.update({
+        await tx.product.update({
           where: { id: productId },
           data: {
             name: dto.name,
@@ -265,20 +289,41 @@ export class ProductService {
             description: dto.description,
             categoryId: dto.categoryId,
             brandId: dto.brandId,
+            status: dto.status,
+            price: dto.price,
           },
         });
 
         if (dto.variants) {
           const incomingVariantIds = dto.variants
-            .filter((v) => v.id)
-            .map((v) => v.id);
+            .filter((v) => Boolean(v.id))
+            .map((v) => v.id!);
 
-          await tx.productVariant.deleteMany({
+          const variantsToRemove = await tx.productVariant.findMany({
             where: {
               productId,
               id: { notIn: incomingVariantIds },
             },
+            include: {
+              _count: { select: { orderItems: true } },
+            },
           });
+
+          for (const rem of variantsToRemove) {
+            if (rem._count.orderItems > 0) {
+              throw new BadRequestException(
+                `Biến thể SKU ${rem.sku} đã có đơn hàng, không thể xóa`,
+              );
+            }
+          }
+
+          if (variantsToRemove.length > 0) {
+            await tx.productVariant.deleteMany({
+              where: {
+                id: { in: variantsToRemove.map((v) => v.id) },
+              },
+            });
+          }
 
           for (const [index, v] of dto.variants.entries()) {
             if (v.id) {
@@ -290,8 +335,15 @@ export class ProductService {
                   price: v.price,
                 },
               });
+              if (v.stock !== undefined) {
+                await tx.inventory.upsert({
+                  where: { productVariantId: v.id },
+                  create: { productVariantId: v.id, stock: v.stock },
+                  update: { stock: v.stock },
+                });
+              }
             } else {
-              await tx.productVariant.create({
+              const createdVariant = await tx.productVariant.create({
                 data: {
                   productId,
                   sizeId: v.sizeId!,
@@ -300,13 +352,19 @@ export class ProductService {
                   sku: `SKU-${productId.slice(0, 4)}-new-${index}-${Date.now()}`,
                 },
               });
+              await tx.inventory.create({
+                data: {
+                  productVariantId: createdVariant.id,
+                  stock: v.stock ?? 0,
+                },
+              });
             }
           }
         }
 
         if (dto.images) {
           const incomingImageIds = dto.images
-            .filter((img) => img.id)
+            .filter((img) => Boolean(img.id))
             .map((img) => img.id);
 
           await tx.productImage.deleteMany({
@@ -340,7 +398,19 @@ export class ProductService {
             }
           }
         }
-        return product;
+        return tx.product.findUnique({
+          where: { id: productId },
+          include: {
+            images: { orderBy: { sortOrder: 'asc' } },
+            variants: {
+              include: {
+                size: true,
+                color: true,
+                inventory: true,
+              },
+            },
+          },
+        });
       });
 
       return {
@@ -350,7 +420,8 @@ export class ProductService {
     } catch (error) {
       if (
         error instanceof NotFoundException ||
-        error instanceof ForbiddenException
+        error instanceof ForbiddenException ||
+        error instanceof BadRequestException
       )
         throw error;
       handlePrismaError(error);
