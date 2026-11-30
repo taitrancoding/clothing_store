@@ -13,6 +13,7 @@ import {
   OrderStatus,
   PaymentStatus,
   PaymentMethod,
+  CancellationStatus,
 } from '../../generated/prisma';
 import { InventoryService } from '../inventory/inventory.service';
 import { StockGateService } from '../inventory/stock-gate.service';
@@ -22,6 +23,7 @@ import {
 } from '../../prisma/prisma-error.util';
 import { CANCELLATION_REASON_LABELS } from './cancellation-reason';
 import { CancelOrderDto } from './dto/cancel.order.dto';
+import { ReviewCancellationDto } from './dto/review-cancellation.dto';
 
 type TxClient = Prisma.TransactionClient;
 
@@ -654,5 +656,100 @@ export class OrderService {
       restoredVariantIds.push(item.productVariantId);
     }
     return restoredVariantIds;
+  }
+
+  async approveCancellation(
+    cancellationId: string,
+    dto: ReviewCancellationDto,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const cancellation = await tx.orderCancellation.findUnique({
+        where: { id: cancellationId },
+        include: {
+          order: {
+            include: {
+              items: true,
+              payment: true,
+            },
+          },
+        },
+      });
+
+      if (!cancellation) {
+        throw new NotFoundException('Không tìm thấy yêu cầu hủy đơn');
+      }
+
+      if (cancellation.status !== CancellationStatus.PENDING_REVIEW) {
+        throw new BadRequestException('Yêu cầu hủy đơn này đã được xử lý');
+      }
+
+      if (
+        cancellation.order.status === OrderStatus.SHIPPED ||
+        cancellation.order.status === OrderStatus.DELIVERED ||
+        cancellation.order.status === OrderStatus.CANCELLED
+      ) {
+        throw new BadRequestException(
+          `Không thể duyệt hủy đơn ở trạng thái ${cancellation.order.status}`,
+        );
+      }
+
+      if (cancellation.order.payment?.payoutId) {
+        throw new BadRequestException(
+          'Khoản thanh toán của đơn này đã nằm trong đợt chi trả cho shop',
+        );
+      }
+
+      // 1. Hoàn trả tồn kho cho từng biến thể
+      for (const item of cancellation.order.items) {
+        await tx.inventory.upsert({
+          where: { productVariantId: item.productVariantId },
+          create: {
+            productVariantId: item.productVariantId,
+            stock: item.quantity,
+          },
+          update: {
+            stock: { increment: item.quantity },
+          },
+        });
+      }
+
+      // 2. Cập nhật trạng thái đơn hàng -> CANCELLED
+      await tx.order.update({
+        where: { id: cancellation.orderId },
+        data: { status: OrderStatus.CANCELLED },
+      });
+
+      // 3. Nếu đơn đã thanh toán thành công thì đánh dấu REFUNDED & refundedAt
+      const shouldRefund =
+        cancellation.order.payment?.status === PaymentStatus.SUCCESS;
+
+      if (shouldRefund && cancellation.order.payment) {
+        await tx.payment.update({
+          where: { id: cancellation.order.payment.id },
+          data: {
+            status: PaymentStatus.REFUNDED,
+            refundedAt: new Date(),
+          },
+        });
+      }
+
+      // 4. Cập nhật thông tin duyệt trên OrderCancellation
+      const updatedCancellation = await tx.orderCancellation.update({
+        where: { id: cancellationId },
+        data: {
+          status: CancellationStatus.APPROVED,
+          refundAmount: shouldRefund ? cancellation.order.totalPrice : 0,
+          refundWindowText:
+            dto.refundWindowText?.trim() ||
+            (shouldRefund ? '24-48 giờ làm việc' : null),
+          adminNote: dto.adminNote?.trim() || null,
+        },
+      });
+
+      return {
+        message: 'Duyệt hủy đơn thành công',
+        data: updatedCancellation,
+      };
+    });
   }
 }
