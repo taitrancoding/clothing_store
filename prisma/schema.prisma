@@ -31,6 +31,7 @@ model User {
 
   cart  Cart?
   order Order[]
+  reviews          Review[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -242,6 +243,7 @@ model Product {
   brand    Brand            @relation(fields: [brandId], references: [id], onDelete: Restrict)
   variants ProductVariant[]
   images   ProductImage[]
+  reviews  Review[]
 
   @@index([status])
   @@index([categoryId])
@@ -347,6 +349,7 @@ model Order {
 
   payment      Payment?
   cancellation OrderCancellation?
+  reviews      Review[]
 
   @@index([userId])
   @@map("orders")
@@ -540,4 +543,27 @@ model Inventory {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   @@map("inventories")
+}
+
+model Review {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  productId String   @map("product_id")
+  orderId   String   @map("order_id")
+
+  rating    Int      // 1..5
+  comment   String?  @db.Text
+  images    String[] @map("images")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId, orderId])
+  @@index([productId, createdAt])
+  @@index([userId])
+  @@map("reviews")
 }
