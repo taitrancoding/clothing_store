@@ -27,6 +27,13 @@ import { ReviewCancellationDto } from './dto/review-cancellation.dto';
 
 type TxClient = Prisma.TransactionClient;
 
+const ALLOWED_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  [OrderStatus.PENDING]: [OrderStatus.PROCESSING, OrderStatus.CANCELLED],
+  [OrderStatus.PROCESSING]: [OrderStatus.SHIPPED, OrderStatus.CANCELLED],
+  [OrderStatus.SHIPPED]: [OrderStatus.DELIVERED],
+  [OrderStatus.DELIVERED]: [],
+  [OrderStatus.CANCELLED]: [],
+};
 @Injectable()
 export class OrderService {
   private readonly logger = new Logger(OrderService.name);
@@ -529,21 +536,74 @@ export class OrderService {
     }
   }
 
-  async updateStatus(orderId: string, dto: UpdateOrderDto) {
-    if (dto.status !== OrderStatus.CANCELLED) {
-      const order = await this.prisma.order.findUnique({
-        where: { id: orderId },
-      });
-      if (!order) {
-        throw new NotFoundException('Không tìm thấy đơn hàng');
+  async updateStatus(
+    orderId: string,
+    dto: UpdateOrderDto,
+    actor?: { id: string; roles: string[] },
+  ) {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        payment: true,
+        items: {
+          include: {
+            productVariant: {
+              include: {
+                product: {
+                  include: { shop: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException('Không tìm thấy đơn hàng');
+    }
+
+    if (actor) {
+      const isAdminOrManager = actor.roles.some(
+        (role) => role === 'ADMIN' || role === 'MANAGER',
+      );
+      const isSellerOfOrder = order.items.some(
+        (item) => item.productVariant.product.shop.userId === actor.id,
+      );
+      if (!isAdminOrManager && !isSellerOfOrder) {
+        throw new ForbiddenException(
+          'Bạn không có quyền cập nhật trạng thái đơn hàng này',
+        );
       }
+    }
+
+    const allowedNext = ALLOWED_ORDER_TRANSITIONS[order.status] ?? [];
+    if (!allowedNext.includes(dto.status)) {
+      throw new BadRequestException(
+        `Không thể chuyển trạng thái đơn từ ${order.status} sang ${dto.status}`,
+      );
+    }
+
+    if (
+      (dto.status === OrderStatus.SHIPPED ||
+        dto.status === OrderStatus.DELIVERED) &&
+      order.payment &&
+      order.payment.method !== PaymentMethod.COD &&
+      order.payment.status !== PaymentStatus.SUCCESS
+    ) {
+      throw new BadRequestException(
+        'Đơn thanh toán chuyển khoản/QR chưa được xác nhận thanh toán thành công',
+      );
+    }
+
+    if (dto.status !== OrderStatus.CANCELLED) {
       return this.prisma.order.update({
         where: { id: orderId },
         data: { status: dto.status },
       });
     }
 
-    // Nếu Admin/Manager chuyển sang CANCELLED -> cũng hoàn kho và invalidate Redis
+    // Nếu chuyển sang CANCELLED -> khóa dòng order, hoàn kho và invalidate Redis
     const variantIdsToInvalidate: string[] = [];
 
     const updatedOrder = await this.prisma.$transaction(async (tx) => {
