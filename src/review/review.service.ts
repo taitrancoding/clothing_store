@@ -9,6 +9,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { handlePrismaError } from '../../prisma/prisma-error.util';
 import { CreateReviewDto } from './dto/create-review.dto';
 import { UpdateReviewDto } from './dto/update-review.dto';
+import { ReplyReviewDto } from './dto/reply-review.dto';
 
 @Injectable()
 export class ReviewService {
@@ -70,53 +71,6 @@ export class ReviewService {
     }
   }
 
-  async findByProduct(
-    productId: string,
-    query: { page?: number; limit?: number },
-  ) {
-    const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
-    const skip = (page - 1) * limit;
-
-    try {
-      const [reviews, total, stats] = await Promise.all([
-        this.prisma.review.findMany({
-          where: { productId },
-          skip,
-          take: limit,
-          include: {
-            user: {
-              select: { id: true, fullName: true, avatar: true },
-            },
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
-        this.prisma.review.count({ where: { productId } }),
-        this.prisma.review.aggregate({
-          where: { productId },
-          _avg: { rating: true },
-          _count: { id: true },
-        }),
-      ]);
-
-      return {
-        data: reviews,
-        summary: {
-          averageRating: Number((stats._avg.rating ?? 0).toFixed(1)),
-          totalReviews: stats._count.id,
-        },
-        meta: {
-          total,
-          page,
-          limit,
-          lastPage: Math.ceil(total / limit),
-        },
-      };
-    } catch (error) {
-      handlePrismaError(error);
-    }
-  }
-
   async updateReview(userId: string, reviewId: string, dto: UpdateReviewDto) {
     const review = await this.prisma.review.findUnique({
       where: { id: reviewId },
@@ -168,6 +122,119 @@ export class ReviewService {
     try {
       await this.prisma.review.delete({ where: { id: reviewId } });
       return { message: 'Đã xóa đánh giá thành công' };
+    } catch (error) {
+      handlePrismaError(error);
+    }
+  }
+
+  async findByProduct(
+    productId: string,
+    query: {
+      page?: number;
+      limit?: number;
+      rating?: number;
+      hasImages?: boolean | string;
+    },
+  ) {
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
+    const skip = (page - 1) * limit;
+
+    const onlyWithImages =
+      query.hasImages === true || query.hasImages === 'true';
+
+    const where: any = {
+      productId,
+      ...(query.rating ? { rating: Number(query.rating) } : {}),
+      ...(onlyWithImages ? { images: { isEmpty: false } } : {}),
+    };
+
+    try {
+      const [reviews, total, stats] = await Promise.all([
+        this.prisma.review.findMany({
+          where,
+          skip,
+          take: limit,
+          include: {
+            user: {
+              select: { id: true, fullName: true, avatar: true },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        this.prisma.review.count({ where }),
+        this.prisma.review.aggregate({
+          where: { productId },
+          _avg: { rating: true },
+          _count: { id: true },
+        }),
+      ]);
+
+      return {
+        data: reviews,
+        summary: {
+          averageRating: Number((stats._avg.rating ?? 0).toFixed(1)),
+          totalReviews: stats._count.id,
+        },
+        meta: {
+          total,
+          page,
+          limit,
+          lastPage: Math.ceil(total / limit),
+        },
+      };
+    } catch (error) {
+      handlePrismaError(error);
+    }
+  }
+
+  async replyReview(
+    userId: string,
+    roles: string[],
+    reviewId: string,
+    dto: ReplyReviewDto,
+  ) {
+    const review = await this.prisma.review.findUnique({
+      where: { id: reviewId },
+      include: {
+        product: {
+          select: {
+            shop: {
+              select: { userId: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!review) {
+      throw new NotFoundException('Không tìm thấy đánh giá');
+    }
+
+    const isAdminOrManager = roles.some(
+      (r) => r === 'ADMIN' || r === 'MANAGER',
+    );
+    const isShopOwner = review.product.shop.userId === userId;
+
+    if (!isAdminOrManager && !isShopOwner) {
+      throw new ForbiddenException(
+        'Chỉ chủ cửa hàng sở hữu sản phẩm mới có quyền phản hồi đánh giá này',
+      );
+    }
+
+    try {
+      const updated = await this.prisma.review.update({
+        where: { id: reviewId },
+        data: {
+          sellerReply: dto.sellerReply.trim(),
+          repliedAt: new Date(),
+        },
+      });
+
+      return {
+        message: 'Phản hồi đánh giá thành công',
+        data: updated,
+      };
     } catch (error) {
       handlePrismaError(error);
     }

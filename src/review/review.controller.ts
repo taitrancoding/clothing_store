@@ -20,6 +20,8 @@ import { CurrentActor } from '../users/identity/current-actor.decorator';
 import { CreateReviewDto } from './dto/create-review.dto';
 import { UpdateReviewDto } from './dto/update-review.dto';
 import { ReviewService } from './review.service';
+import { Role, Roles } from '../auth/decorators/roles.decorator';
+import { ReplyReviewDto } from './dto/reply-review.dto';
 
 @ApiTags('Reviews')
 @Controller('reviews')
@@ -37,18 +39,6 @@ export class ReviewController {
     return this.reviewService.createReview(actor.id, dto);
   }
 
-  @Get('product/:productId')
-  @ApiOperation({
-    summary: 'Lấy danh sách đánh giá và điểm trung bình của sản phẩm',
-  })
-  findByProduct(
-    @Param('productId', new ParseUUIDPipe()) productId: string,
-    @Query('page') page?: number,
-    @Query('limit') limit?: number,
-  ) {
-    return this.reviewService.findByProduct(productId, { page, limit });
-  }
-
   @Patch(':id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @ApiBearerAuth('access-token')
@@ -59,6 +49,39 @@ export class ReviewController {
     @Body() dto: UpdateReviewDto,
   ) {
     return this.reviewService.updateReview(actor.id, id, dto);
+  }
+
+  @Get('product/:productId')
+  @ApiOperation({
+    summary:
+      'Lấy danh sách đánh giá theo sản phẩm (hỗ trợ lọc rating, hasImages)',
+  })
+  findByProduct(
+    @Param('productId', new ParseUUIDPipe()) productId: string,
+    @Query('page') page?: number,
+    @Query('limit') limit?: number,
+    @Query('rating') rating?: number,
+    @Query('hasImages') hasImages?: string,
+  ) {
+    return this.reviewService.findByProduct(productId, {
+      page,
+      limit,
+      rating,
+      hasImages,
+    });
+  }
+
+  @Patch(':id/reply')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @ApiBearerAuth('access-token')
+  @Roles(Role.SELLER, Role.ADMIN, Role.MANAGER)
+  @ApiOperation({ summary: 'Seller phản hồi đánh giá của khách hàng' })
+  reply(
+    @CurrentActor() actor: Actor,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ReplyReviewDto,
+  ) {
+    return this.reviewService.replyReview(actor.id, actor.roles ?? [], id, dto);
   }
 
   @Delete(':id')
