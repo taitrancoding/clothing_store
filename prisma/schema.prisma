@@ -554,6 +554,8 @@ model Review {
   rating    Int      // 1..5
   comment   String?  @db.Text
   images    String[] @map("images")
+  sellerReply       String?               @map("seller_reply") @db.Text
+  repliedAt         DateTime?             @map("replied_at")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
