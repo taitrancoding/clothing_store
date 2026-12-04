@@ -9,6 +9,7 @@ import {
   Query,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
@@ -19,6 +20,7 @@ import { Roles, Role } from '../auth/decorators/roles.decorator';
 import { CurrentActor } from '../users/identity/current-actor.decorator';
 import { Actor } from '../users/identity/actor';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 
 @ApiTags('Products')
 @Controller('products')
@@ -26,6 +28,7 @@ export class ProductController {
   constructor(private readonly productService: ProductService) {}
 
   @Post()
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @ApiBearerAuth('access-token')
   @Roles(Role.ADMIN, Role.MANAGER, Role.SELLER)
   @ApiOperation({ summary: 'Tạo sản phẩm mới' })
@@ -60,22 +63,24 @@ export class ProductController {
   }
 
   @Patch(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN, Role.MANAGER, Role.SELLER)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Cập nhật sản phẩm' })
   update(
     @CurrentActor() actor: Actor,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() updateProductDto: UpdateProductDto,
   ) {
     return this.productService.update(actor.id, id, updateProductDto);
   }
 
   @Delete(':id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN, Role.MANAGER, Role.SELLER)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Xóa mềm sản phẩm (Đổi trạng thái ARCHIVED' })
-  remove(@CurrentActor() actor: Actor, @Param('id') id: string) {
+  remove(@CurrentActor() actor: Actor, @Param('id', ParseUUIDPipe) id: string) {
     return this.productService.remove(actor.id, id);
   }
 }
