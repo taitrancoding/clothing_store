@@ -19,7 +19,7 @@ export class UploadService {
     };
   }
 
-  uploadMutipleFile(files: Express.Multer.File[]) {
+  uploadMultipleFiles(files: Express.Multer.File[]) {
     if (!files || files.length === 0) {
       throw new BadRequestException('Không tìm tháy danh sách file tải lên');
     }

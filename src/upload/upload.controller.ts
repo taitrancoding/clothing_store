@@ -5,18 +5,33 @@ import {
   UploadedFile,
   BadRequestException,
   UploadedFiles,
+  UseGuards,
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
-import { extname } from 'path';
-import { ApiTags, ApiOperation, ApiConsumes, ApiBody } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiConsumes,
+  ApiBody,
+  ApiBearerAuth,
+} from '@nestjs/swagger';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { UploadService } from './upload.service';
+
+export const ALLOWED_IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
 
 const multerOptions = {
   storage: diskStorage({
     destination: './uploads',
     filename: (req, file, callback) => {
       const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-      const ext = extname(file.originalname);
+      const ext = ALLOWED_IMAGE_EXTENSIONS[file.mimetype];
       callback(null, `img-${uniqueSuffix}${ext}`);
     },
   }),
@@ -24,7 +39,13 @@ const multerOptions = {
     fileSize: 5 * 1024 * 1024,
   },
   fileFilter: (req, file, callback) => {
-    if (!file.mimetype.match(/\/(jpg|jpeg|png|webp)$/)) {
+    // hasOwnProperty (không dùng `in`): mimetype "constructor"/"toString" không được lọt qua.
+    if (
+      !Object.prototype.hasOwnProperty.call(
+        ALLOWED_IMAGE_EXTENSIONS,
+        file.mimetype,
+      )
+    ) {
       return callback(
         new BadRequestException(
           'Chỉ cho phép upload các định dạng ảnh: jpg, jpeg, png, webp !',
@@ -37,9 +58,12 @@ const multerOptions = {
 };
 
 @ApiTags('Upload')
+@ApiBearerAuth('access-token')
+@UseGuards(JwtAuthGuard)
 @Controller('upload')
 export class UploadController {
-  [x: string]: any;
+  constructor(private readonly uploadService: UploadService) {}
+
   @Post('single')
   @ApiOperation({
     summary: 'Upload một file ảnh (dùng cho avatar, logo shop, ảnh sản phẩm)',

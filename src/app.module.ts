@@ -17,6 +17,7 @@ import { RedisModule } from './redis/redis.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { ReviewModule } from './review/review.module';
+import { UploadModule } from './upload/upload.module';
 @Module({
   imports: [
     CacheModule.registerAsync({
@@ -50,6 +51,7 @@ import { ReviewModule } from './review/review.module';
     RedisModule,
     InventoryModule,
     ReviewModule,
+    UploadModule,
   ],
   controllers: [AppController],
   providers: [AppService],
