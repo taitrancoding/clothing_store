@@ -297,9 +297,7 @@ export class OrderService {
                 user: {
                   select: {
                     id: true,
-                    email: true,
                     fullName: true,
-                    phone: true,
                   },
                 },
               },
