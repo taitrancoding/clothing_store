@@ -7,7 +7,9 @@ import {
   Param,
   UseGuards,
   Query,
+  ParseEnumPipe,
 } from '@nestjs/common';
+import { OrderStatus } from '../../generated/prisma';
 import { OrderService } from './order.service';
 import { CreateOrderDto } from '../order/dto/create-order.dto';
 import { UpdateOrderDto } from '../order/dto/update-order.dto';
@@ -44,6 +46,7 @@ export class OrderController {
   }
 
   @Get('shop/orders')
+  @UseGuards(RolesGuard)
   @Roles(Role.ADMIN, Role.SELLER)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Xem danh sách đơn hàng thuộc cửa hàng của seller' })
@@ -51,7 +54,8 @@ export class OrderController {
     @CurrentActor() actor: Actor,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
-    @Query('status') status?: string,
+    @Query('status', new ParseEnumPipe(OrderStatus, { optional: true }))
+    status?: OrderStatus,
   ) {
     return this.orderService.getShopOrders(actor.id, { page, limit, status });
   }

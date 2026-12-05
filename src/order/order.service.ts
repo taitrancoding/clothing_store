@@ -242,7 +242,7 @@ export class OrderService {
 
   async getShopOrders(
     userId: string,
-    query: { page?: number; limit?: number; status?: string },
+    query: { page?: number; limit?: number; status?: OrderStatus },
   ) {
     const page = Number(query.page) || 1;
     const limit = Number(query.limit) || 10;
@@ -259,8 +259,9 @@ export class OrderService {
       );
     }
 
-    // 2. Chỉ lọc những OrderItem chứa sản phẩm thuộc về shopId của người bán này
-    const where: any = {
+    // 2. Chỉ lọc những OrderItem chứa sản phẩm thuộc về shopId của người bán này.
+    // shop.id lấy từ actor đã xác thực, không bao giờ lấy shopId từ client.
+    const where: Prisma.OrderItemWhereInput = {
       productVariant: {
         product: {
           shopId: shop.id,
@@ -279,8 +280,20 @@ export class OrderService {
           skip,
           take: limit,
           include: {
+            // Chọn rõ từng field của Order (allowlist), KHÔNG lấy totalPrice: một Order cũ
+            // có thể chứa hàng của nhiều shop (schema không ràng buộc Order thuộc một shop),
+            // khi đó totalPrice là tổng tiền cả đơn và làm lộ số tiền ở shop khác.
+            // Không lấy order.items: chỉ trả các dòng hàng của shop này (where ở trên).
             order: {
-              include: {
+              select: {
+                id: true,
+                userId: true,
+                status: true,
+                receiverName: true,
+                phone: true,
+                shippingAddress: true,
+                createdAt: true,
+                updatedAt: true,
                 user: {
                   select: {
                     id: true,
