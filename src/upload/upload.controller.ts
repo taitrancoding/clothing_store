@@ -18,6 +18,7 @@ import {
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { UploadService } from './upload.service';
+import { uploadDestination } from './upload.config';
 
 export const ALLOWED_IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
   'image/jpeg': '.jpg',
@@ -28,7 +29,8 @@ export const ALLOWED_IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
 
 const multerOptions = {
   storage: diskStorage({
-    destination: './uploads',
+    // Cùng thư mục với static assets trong main.ts (xem upload.config.ts).
+    destination: uploadDestination,
     filename: (req, file, callback) => {
       const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
       const ext = ALLOWED_IMAGE_EXTENSIONS[file.mimetype];

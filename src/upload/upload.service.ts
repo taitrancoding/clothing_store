@@ -1,4 +1,5 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
+import { UPLOADS_URL_PREFIX } from './upload.config';
 
 @Injectable()
 export class UploadService {
@@ -7,7 +8,7 @@ export class UploadService {
       throw new BadRequestException('Không tìm thấy file tải lên');
     }
 
-    const filePath = `/uploads/${file.filename}`;
+    const filePath = `${UPLOADS_URL_PREFIX}${file.filename}`;
     return {
       message: 'Tải lên file thành công',
       data: {
@@ -25,7 +26,7 @@ export class UploadService {
     }
 
     const uploadedFiles = files.map((file) => ({
-      url: `/uploads/${file.filename}`,
+      url: `${UPLOADS_URL_PREFIX}${file.filename}`,
       filename: file.filename,
       mimeType: file.mimetype,
       size: file.size,

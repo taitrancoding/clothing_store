@@ -2,11 +2,11 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { DocumentBuilder } from '@nestjs/swagger/dist/document-builder';
 import { SwaggerModule } from '@nestjs/swagger';
-import { join } from 'path';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import 'dotenv/config';
 import { configureApp } from './app.setup';
 import { loadAuthConfig } from './auth/auth.config';
+import { serveUploads } from './upload/upload.config';
 
 async function bootstrap() {
   const authConfig = loadAuthConfig();
@@ -17,9 +17,9 @@ async function bootstrap() {
   // cookie-parser, CORS (credentials), tiền tố `api`, ValidationPipe: xem app.setup.ts
   configureApp(app, authConfig);
 
-  app.useStaticAssets(join(__dirname, '..', 'uploads'), {
-    prefix: '/uploads/',
-  });
+  // Cùng thư mục Multer ghi file (UPLOAD_DIR hoặc <cwd>/uploads), không suy ra từ __dirname.
+  const uploadDir = serveUploads(app);
+  console.log(`Serving uploads from: ${uploadDir}`);
 
   // setup swagger
   const config = new DocumentBuilder()
