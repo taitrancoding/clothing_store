@@ -16,6 +16,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { ProductService } from '../products/product.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
+import { QueryProductsDto } from './dto/query-products.dto';
 import { Roles, Role } from '../auth/decorators/roles.decorator';
 import { CurrentActor } from '../users/identity/current-actor.decorator';
 import { Actor } from '../users/identity/actor';
@@ -41,19 +42,18 @@ export class ProductController {
   }
 
   @Get()
-  @ApiOperation({ summary: 'Lấy danh sách sản phẩm (có phân trang và lọc)' })
-  findAll(
-    @Query('page') page?: number,
-    @Query('limit') limit?: number,
-    @Query('categoryId') categoryId?: string,
-    @Query('brandId') brandId?: string,
-  ) {
-    return this.productService.findAll({
-      page,
-      limit,
-      categoryId,
-      brandId,
-    });
+  @ApiOperation({
+    summary:
+      'Danh sách sản phẩm công khai (phân trang, tìm kiếm, lọc, sắp xếp)',
+  })
+  findAll(@Query() query: QueryProductsDto) {
+    return this.productService.findAll(query);
+  }
+
+  @Get('slug/:slug')
+  @ApiOperation({ summary: 'Chi tiết sản phẩm công khai theo slug' })
+  findBySlug(@Param('slug') slug: string) {
+    return this.productService.findBySlug(slug);
   }
 
   @Get(':id')

@@ -9,6 +9,20 @@ import { CreateProductDto } from './dto/create-product.dto';
 import slugify from 'slugify';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { handlePrismaError } from '../../prisma/prisma-error.util';
+import {
+  PRODUCTS_DEFAULT_LIMIT,
+  PRODUCTS_DEFAULT_PAGE,
+  PRODUCTS_DEFAULT_SORT,
+  QueryProductsDto,
+} from './dto/query-products.dto';
+import {
+  PRODUCT_DETAIL_SELECT,
+  PRODUCT_LIST_INCLUDE,
+  PRODUCT_SORT_ORDER,
+  buildProductListWhere,
+  isWellFormedProductSlug,
+  publicProductWhere,
+} from './product-query';
 
 @Injectable()
 export class ProductService {
@@ -133,52 +147,24 @@ export class ProductService {
     }
   }
 
-  // 2. Lấy danh sách product
-  async findAll(query: {
-    page?: number;
-    limit?: number;
-    categoryId?: string;
-    brandId?: string;
-    search?: string;
-  }) {
-    const page = Number(query.page) || 1;
-    const limit = Number(query.limit) || 10;
+  // 2. Lấy danh sách product công khai: phân trang, tìm kiếm, lọc, sắp xếp (T2).
+  // `query` đã qua QueryProductsDto (ValidationPipe), nên page/limit/sort luôn hợp lệ.
+  async findAll(query: QueryProductsDto) {
+    const page = query.page ?? PRODUCTS_DEFAULT_PAGE;
+    const limit = query.limit ?? PRODUCTS_DEFAULT_LIMIT;
+    const sort = query.sort ?? PRODUCTS_DEFAULT_SORT;
     const skip = (page - 1) * limit;
-
-    const where: any = { status: 'ACTIVE' };
-    if (query.categoryId) {
-      where.categoryId = query.categoryId;
-    }
-    if (query.brandId) {
-      where.brandId = query.brandId;
-    }
-
-    if (query.search) {
-      where.name = {
-        contains: query.search,
-        mode: 'insensitive',
-      };
-    }
+    const where = buildProductListWhere(query);
 
     try {
-      // chạy song song 2 câu lệnh: lấy dữ liệu và điếm tổng số lượng bản ghi
+      // chạy song song 2 câu lệnh: lấy dữ liệu và đếm tổng số bản ghi (cùng một where)
       const [products, total] = await Promise.all([
         this.prisma.product.findMany({
           where,
           skip,
           take: limit,
-          include: {
-            category: true,
-            brand: true,
-            images: {
-              orderBy: { sortOrder: 'asc' },
-            },
-            shop: {
-              select: { id: true, name: true, slug: true },
-            },
-            variants: true,
-          },
-          orderBy: { createdAt: 'desc' }, //sản phẩm mới tạo sẽ lên đầu
+          include: PRODUCT_LIST_INCLUDE,
+          orderBy: PRODUCT_SORT_ORDER[sort],
         }),
         this.prisma.product.count({ where }),
       ]);
@@ -187,6 +173,7 @@ export class ProductService {
         meta: {
           total,
           page,
+          limit,
           lastPage: Math.ceil(total / limit),
         },
       };
@@ -216,6 +203,30 @@ export class ProductService {
       });
       if (!product) {
         throw new NotFoundException(`Không tìm thấy sản phẩm với ID: ${id}`);
+      }
+      return {
+        message: 'Lấy chi tiết sản phẩm thành công',
+        data: product,
+      };
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      handlePrismaError(error);
+    }
+  }
+
+  async findBySlug(slug: string) {
+    if (!isWellFormedProductSlug(slug)) {
+      // Slug sai định dạng không thể tồn tại: trả 404 luôn, không truy vấn DB.
+      throw new NotFoundException('Không tìm thấy sản phẩm');
+    }
+    try {
+      const product = await this.prisma.product.findUnique({
+        // Tra theo khóa unique slug, kèm điều kiện công khai (AND) dùng chung với danh sách.
+        where: { slug, AND: publicProductWhere() },
+        select: PRODUCT_DETAIL_SELECT,
+      });
+      if (!product) {
+        throw new NotFoundException('Không tìm thấy sản phẩm');
       }
       return {
         message: 'Lấy chi tiết sản phẩm thành công',
