@@ -105,6 +105,13 @@ export const PRODUCT_DETAIL_SELECT = {
   },
 } satisfies Prisma.ProductSelect;
 
+export const PRODUCT_MANAGE_INCLUDE = {
+  category: true,
+  brand: true,
+  images: { orderBy: { sortOrder: 'asc' } },
+  variants: { include: { size: true, color: true } },
+} satisfies Prisma.ProductInclude;
+
 /** Slug do slugify (lower, strict) sinh ra: chữ thường, số, gạch nối. */
 export const PRODUCT_SLUG_MAX_LENGTH = 200;
 const PRODUCT_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;

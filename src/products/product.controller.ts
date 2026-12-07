@@ -57,9 +57,9 @@ export class ProductController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Lấy chi tiết sản phẩm theo ID' })
-  findOne(@Param('id') id: string) {
-    return this.productService.findOne(id);
+  @ApiOperation({ summary: 'Chi tiết sản phẩm công khai theo ID' })
+  findPublicById(@Param('id', ParseUUIDPipe) id: string) {
+    return this.productService.findPublicById(id);
   }
 
   @Patch(':id')

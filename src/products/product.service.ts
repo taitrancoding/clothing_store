@@ -18,6 +18,7 @@ import {
 import {
   PRODUCT_DETAIL_SELECT,
   PRODUCT_LIST_INCLUDE,
+  PRODUCT_MANAGE_INCLUDE,
   PRODUCT_SORT_ORDER,
   buildProductListWhere,
   isWellFormedProductSlug,
@@ -182,27 +183,30 @@ export class ProductService {
     }
   }
 
-  // 3 láy product theo id
-  async findOne(id: string) {
+  // 3. Chi tiết sản phẩm CÔNG KHAI theo ID (T2.1): cùng điều kiện công khai và cùng dữ
+  // liệu với findBySlug. Không tồn tại / DRAFT / ARCHIVED / shop không ACTIVE → cùng 404.
+  async findPublicById(id: string) {
+    return this.findPublicDetail({ id });
+  }
+
+  // 3b. Chi tiết sản phẩm công khai theo slug (T2).
+  async findBySlug(slug: string) {
+    if (!isWellFormedProductSlug(slug)) {
+      // Slug sai định dạng không thể tồn tại: trả 404 luôn, không truy vấn DB.
+      throw new NotFoundException('Không tìm thấy sản phẩm');
+    }
+    return this.findPublicDetail({ slug });
+  }
+
+  private async findPublicDetail(key: { id: string } | { slug: string }) {
     try {
       const product = await this.prisma.product.findUnique({
-        where: { id },
-        include: {
-          category: true,
-          brand: true,
-          images: {
-            orderBy: { sortOrder: 'asc' },
-          },
-          variants: {
-            include: {
-              size: true,
-              color: true,
-            },
-          },
-        },
+        // Tra theo khóa unique, kèm điều kiện công khai (AND) dùng chung với danh sách.
+        where: { ...key, AND: publicProductWhere() },
+        select: PRODUCT_DETAIL_SELECT,
       });
       if (!product) {
-        throw new NotFoundException(`Không tìm thấy sản phẩm với ID: ${id}`);
+        throw new NotFoundException('Không tìm thấy sản phẩm');
       }
       return {
         message: 'Lấy chi tiết sản phẩm thành công',
@@ -214,19 +218,20 @@ export class ProductService {
     }
   }
 
-  async findBySlug(slug: string) {
-    if (!isWellFormedProductSlug(slug)) {
-      // Slug sai định dạng không thể tồn tại: trả 404 luôn, không truy vấn DB.
-      throw new NotFoundException('Không tìm thấy sản phẩm');
-    }
+  // 3c. Chi tiết để CHỦ SHOP sửa sản phẩm (GET /seller/products/:id, T2.1): mọi trạng thái
+  // sản phẩm, mọi biến thể. Quyền sở hữu kiểm tra như PATCH/DELETE (404 nếu không tồn tại,
+  // 403 nếu thuộc shop khác).
+  async findOneForOwner(userId: string, productId: string) {
+    await this.verifyProductOwnership(userId, productId);
     try {
       const product = await this.prisma.product.findUnique({
-        // Tra theo khóa unique slug, kèm điều kiện công khai (AND) dùng chung với danh sách.
-        where: { slug, AND: publicProductWhere() },
-        select: PRODUCT_DETAIL_SELECT,
+        where: { id: productId },
+        include: PRODUCT_MANAGE_INCLUDE,
       });
       if (!product) {
-        throw new NotFoundException('Không tìm thấy sản phẩm');
+        throw new NotFoundException(
+          `Không tìm thấy sản phẩm với ID: ${productId}`,
+        );
       }
       return {
         message: 'Lấy chi tiết sản phẩm thành công',
