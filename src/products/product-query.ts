@@ -53,13 +53,12 @@ export const PRODUCT_SORT_ORDER: Readonly<
   name_desc: [{ name: 'desc' }, { id: 'desc' }],
 };
 
-/** Giữ nguyên dữ liệu trả về của GET /products như trước T2 (frontend đang dùng). */
 export const PRODUCT_LIST_INCLUDE = {
   category: true,
   brand: true,
   images: { orderBy: { sortOrder: 'asc' } },
   shop: { select: { id: true, name: true, slug: true } },
-  variants: true,
+  variants: { where: { status: VariantStatus.ACTIVE } },
 } satisfies Prisma.ProductInclude;
 
 export const PRODUCT_DETAIL_SELECT = {
