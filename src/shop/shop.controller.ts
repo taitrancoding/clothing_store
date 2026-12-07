@@ -6,17 +6,20 @@ import {
   Body,
   UseGuards,
   Param,
+  ParseUUIDPipe,
+  Query,
 } from '@nestjs/common';
 import { ShopService } from './shop.service';
 import { CreateShopDto } from './dto/create-shop.dto';
 import { UpdateShopDto } from './dto/update-shop.dto';
+import { UpdateShopStatusDto } from './dto/update-shop-status.dto';
+import { QueryAdminShopsDto } from './dto/query-admin-shops.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Actor } from '../users/identity/actor';
 import { CurrentActor } from '../users/identity/current-actor.decorator';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles, Role } from '../auth/decorators/roles.decorator';
-import { ShopStatus } from '../../generated/prisma';
 
 @Controller('shops')
 @ApiTags('Shops')
@@ -43,14 +46,25 @@ export class ShopController {
     return this.shopService.updateShop(actor.id, dto);
   }
 
+  @Get('admin')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary: 'Admin xem danh sách cửa hàng (lọc trạng thái, tìm theo tên)',
+  })
+  adminListShops(@Query() query: QueryAdminShopsDto) {
+    return this.shopService.adminListShops(query);
+  }
+
+  // JwtAuthGuard đã chạy ở cấp class; RolesGuard chạy sau nên đã có request.actor.
   @Patch('admin/:id/status')
-  @UseGuards(JwtAuthGuard, RolesGuard)
+  @UseGuards(RolesGuard)
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'Admin khóa hoặc kích hoạt trạng thái cửa hàng' })
   adminUpdateStatus(
-    @Param('id') shopId: string,
-    @Body('status') status: ShopStatus,
+    @Param('id', ParseUUIDPipe) shopId: string,
+    @Body() dto: UpdateShopStatusDto,
   ) {
-    return this.shopService.adminUpdateShopStatus(shopId, status);
+    return this.shopService.adminUpdateShopStatus(shopId, dto.status);
   }
 }

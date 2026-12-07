@@ -9,6 +9,20 @@ import { UpdateShopDto } from './dto/update-shop.dto';
 import slugify from 'slugify';
 import { handlePrismaError } from '../../prisma/prisma-error.util';
 import { ShopStatus } from '../../generated/prisma';
+import {
+  ADMIN_SHOPS_DEFAULT_LIMIT,
+  ADMIN_SHOPS_DEFAULT_PAGE,
+  QueryAdminShopsDto,
+} from './dto/query-admin-shops.dto';
+import {
+  ADMIN_SHOP_LIST_SELECT,
+  ADMIN_SHOP_SORT_ORDER,
+  PUBLIC_SHOP_SELECT,
+  buildAdminShopWhere,
+  isWellFormedShopSlug,
+} from './shop-query';
+
+const SHOP_NOT_FOUND = 'Không tìm thấy cửa hàng';
 
 @Injectable()
 export class ShopService {
@@ -155,11 +169,59 @@ export class ShopService {
     }
   }
 
+  // 4. Trang shop công khai (T3). Không tồn tại / PENDING / BANNED / slug sai định dạng
+  // → cùng một 404, để response không tiết lộ shop đang chờ duyệt hay bị khóa.
+  async findPublicBySlug(slug: string) {
+    if (!isWellFormedShopSlug(slug)) {
+      // Slug sai định dạng không thể tồn tại: trả 404 luôn, không truy vấn DB.
+      throw new NotFoundException(SHOP_NOT_FOUND);
+    }
+    try {
+      const shop = await this.prisma.shop.findUnique({
+        where: { slug, status: ShopStatus.ACTIVE },
+        select: PUBLIC_SHOP_SELECT,
+      });
+      if (!shop) throw new NotFoundException(SHOP_NOT_FOUND);
+      return { message: 'Lấy thông tin cửa hàng thành công', data: shop };
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      handlePrismaError(error);
+    }
+  }
+
+  // 5. Admin: danh sách shop có phân trang, lọc trạng thái, tìm theo tên (T3).
+  async adminListShops(query: QueryAdminShopsDto) {
+    const page = query.page ?? ADMIN_SHOPS_DEFAULT_PAGE;
+    const limit = query.limit ?? ADMIN_SHOPS_DEFAULT_LIMIT;
+    const where = buildAdminShopWhere(query);
+
+    try {
+      // Hai truy vấn song song cùng một where: một trang dữ liệu và tổng số bản ghi.
+      const [shops, total] = await Promise.all([
+        this.prisma.shop.findMany({
+          where,
+          select: ADMIN_SHOP_LIST_SELECT,
+          orderBy: ADMIN_SHOP_SORT_ORDER,
+          skip: (page - 1) * limit,
+          take: limit,
+        }),
+        this.prisma.shop.count({ where }),
+      ]);
+      return {
+        data: shops,
+        meta: { total, page, limit, lastPage: Math.ceil(total / limit) },
+      };
+    } catch (error) {
+      handlePrismaError(error);
+    }
+  }
+
   async adminUpdateShopStatus(shopId: string, status: ShopStatus) {
     return this.prisma.$transaction(async (tx) => {
-      const shop = await this.prisma.shop.findUnique({ where: { id: shopId } });
+      // Đọc bằng tx (trước T3 dùng this.prisma, tức là đọc ngoài transaction).
+      const shop = await tx.shop.findUnique({ where: { id: shopId } });
       if (!shop) {
-        throw new NotFoundException('Không tìm thấy cửa hàng');
+        throw new NotFoundException(SHOP_NOT_FOUND);
       }
 
       const updated = await tx.shop.update({
