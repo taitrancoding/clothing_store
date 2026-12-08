@@ -1,5 +1,6 @@
 import {
   Injectable,
+  BadRequestException,
   ConflictException,
   NotFoundException,
 } from '@nestjs/common';
@@ -8,7 +9,7 @@ import { CreateShopDto } from './dto/create-shop.dto';
 import { UpdateShopDto } from './dto/update-shop.dto';
 import slugify from 'slugify';
 import { handlePrismaError } from '../../prisma/prisma-error.util';
-import { ShopStatus } from '../../generated/prisma';
+import { Prisma, ShopStatus, UserRole } from '../../generated/prisma';
 import {
   ADMIN_SHOPS_DEFAULT_LIMIT,
   ADMIN_SHOPS_DEFAULT_PAGE,
@@ -19,10 +20,25 @@ import {
   ADMIN_SHOP_SORT_ORDER,
   PUBLIC_SHOP_SELECT,
   buildAdminShopWhere,
+  isReservedShopSlug,
   isWellFormedShopSlug,
 } from './shop-query';
 
 const SHOP_NOT_FOUND = 'Không tìm thấy cửa hàng';
+
+function reservedSlugError(slug: string): BadRequestException {
+  return new BadRequestException(
+    `Tên cửa hàng tạo ra đường dẫn "${slug}" trùng với đường dẫn dành riêng của hệ thống. Vui lòng chọn tên khác.`,
+  );
+}
+
+/** P2025: bản ghi cần update/delete không còn tồn tại. */
+function isRecordNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === 'P2025'
+  );
+}
 
 @Injectable()
 export class ShopService {
@@ -47,6 +63,8 @@ export class ShopService {
         strict: true,
         locale: 'vi',
       });
+      // Chặn slug trùng route tĩnh (me, admin) trước khi tìm slug trống hay ghi DB.
+      if (isReservedShopSlug(baseSlug)) throw reservedSlugError(baseSlug);
       let slug = baseSlug;
       let counter = 1;
 
@@ -55,36 +73,23 @@ export class ShopService {
         counter++;
       }
 
-      // Dùng transaction để tạo shop và đồng thời nâng cấp role SELLER cho user
-      const result = await this.prisma.$transaction(async (tx) => {
-        // Tạo cửa hàng
-        const shop = await tx.shop.create({
-          data: {
-            userId,
-            name: dto.name,
-            slug,
-            description: dto.description,
-            logo: dto.logo,
-            status: ShopStatus.PENDING,
-          },
-        });
-
-        // Tự động bổ sung quyền SELLER vào mảng roles của User nếu chưa có
-        const user = await tx.user.findUnique({ where: { id: userId } });
-        const currentRoles = user?.roles || [];
-        if (!currentRoles.includes('SELLER' as any)) {
-          await tx.user.update({
-            where: { id: userId },
-            data: { roles: [...currentRoles, 'SELLER' as any] },
-          });
-        }
-
-        return shop;
+      // T3.1.1: đăng ký chỉ tạo shop PENDING và KHÔNG đụng tới roles của user (không cấp
+      // SELLER, không xóa role nào). SELLER được cấp khi Admin duyệt shop sang ACTIVE
+      // (adminUpdateShopStatus).
+      const shop = await this.prisma.shop.create({
+        data: {
+          userId,
+          name: dto.name,
+          slug,
+          description: dto.description,
+          logo: dto.logo,
+          status: ShopStatus.PENDING,
+        },
       });
 
       return {
         message: 'Đăng ký cửa hàng thành công',
-        data: result,
+        data: shop,
       };
     } catch (error) {
       if (error instanceof ConflictException) throw error;
@@ -133,6 +138,9 @@ export class ShopService {
           strict: true,
           locale: 'vi',
         });
+        if (baseSlug !== shop.slug && isReservedShopSlug(baseSlug)) {
+          throw reservedSlugError(baseSlug);
+        }
         let slug = baseSlug;
         let check = await this.prisma.shop.findFirst({
           where: { slug, NOT: { id: shop.id } },
@@ -217,33 +225,40 @@ export class ShopService {
   }
 
   async adminUpdateShopStatus(shopId: string, status: ShopStatus) {
-    return this.prisma.$transaction(async (tx) => {
-      // Đọc bằng tx (trước T3 dùng this.prisma, tức là đọc ngoài transaction).
-      const shop = await tx.shop.findUnique({ where: { id: shopId } });
-      if (!shop) {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const shop = await tx.shop.findUnique({ where: { id: shopId } });
+        if (!shop) {
+          throw new NotFoundException(SHOP_NOT_FOUND);
+        }
+
+        const updated = await tx.shop.update({
+          where: { id: shopId },
+          data: { status },
+        });
+
+        if (status === ShopStatus.ACTIVE) {
+          const user = await tx.user.findUnique({ where: { id: shop.userId } });
+          const currentRoles = user?.roles || [];
+          if (!currentRoles.includes(UserRole.SELLER)) {
+            await tx.user.update({
+              where: { id: shop.userId },
+              data: { roles: [...currentRoles, UserRole.SELLER] },
+            });
+          }
+        }
+
+        return {
+          message: `Đã cập nhật trạng thái cửa hàng thành ${status}`,
+          data: updated,
+        };
+      });
+    } catch (error) {
+      if (error instanceof NotFoundException) throw error;
+      if (isRecordNotFoundError(error)) {
         throw new NotFoundException(SHOP_NOT_FOUND);
       }
-
-      const updated = await tx.shop.update({
-        where: { id: shopId },
-        data: { status },
-      });
-
-      if (status === ShopStatus.ACTIVE) {
-        const user = await tx.user.findUnique({ where: { id: shop.userId } });
-        const currentRoles = user?.roles || [];
-        if (!currentRoles.includes('SELLER' as any)) {
-          await tx.user.update({
-            where: { id: shop.userId },
-            data: { roles: [...currentRoles, 'SELLER' as any] },
-          });
-        }
-      }
-
-      return {
-        message: `Đã cập nhật trạng thái cửa hàng thành ${status}`,
-        data: updated,
-      };
-    });
+      handlePrismaError(error);
+    }
   }
 }

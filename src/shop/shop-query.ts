@@ -45,6 +45,12 @@ export function buildAdminShopWhere(
   return where;
 }
 
+export const RESERVED_SHOP_SLUGS: readonly string[] = ['me', 'admin'];
+
+export function isReservedShopSlug(slug: string): boolean {
+  return RESERVED_SHOP_SLUGS.includes(slug);
+}
+
 /** Slug do slugify (lower, strict) sinh ra: chữ thường, số, gạch nối. */
 export const SHOP_SLUG_MAX_LENGTH = 255;
 const SHOP_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
