@@ -12,6 +12,8 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InventoryService } from './inventory.service';
 import { AdjustStockDto } from './dto/adjust-stock.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles, Role } from '../auth/decorators/roles.decorator';
 import { CurrentActor } from '../users/identity/current-actor.decorator';
 import { Actor } from '../users/identity/actor';
 
@@ -19,7 +21,10 @@ import { Actor } from '../users/identity/actor';
 // (người gọi phải là chủ của shop chứa biến thể), không chỉ bằng role.
 @ApiTags('Inventory')
 @ApiBearerAuth('access-token')
-@UseGuards(JwtAuthGuard)
+// T3.1.1: Seller API → cần role SELLER (RolesGuard sau JwtAuthGuard), như các route
+// shop/... của Order và Payment. Ownership + shop ACTIVE vẫn kiểm tra ở InventoryService.
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(Role.SELLER)
 @Controller('inventory')
 export class InventoryController {
   constructor(private readonly inventoryService: InventoryService) {}

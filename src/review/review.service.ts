@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { OrderStatus } from '../../generated/prisma';
+import { OrderStatus, ShopStatus } from '../../generated/prisma';
 import { PrismaService } from '../../prisma/prisma.service';
 import { handlePrismaError } from '../../prisma/prisma-error.util';
 import { CreateReviewDto } from './dto/create-review.dto';
@@ -200,7 +200,7 @@ export class ReviewService {
         product: {
           select: {
             shop: {
-              select: { userId: true },
+              select: { userId: true, status: true },
             },
           },
         },
@@ -219,6 +219,12 @@ export class ReviewService {
     if (!isAdminOrManager && !isShopOwner) {
       throw new ForbiddenException(
         'Chỉ chủ cửa hàng sở hữu sản phẩm mới có quyền phản hồi đánh giá này',
+      );
+    }
+
+    if (!isAdminOrManager && review.product.shop.status !== ShopStatus.ACTIVE) {
+      throw new ForbiddenException(
+        'Cửa hàng của bạn cần được kích hoạt để phản hồi đánh giá',
       );
     }
 

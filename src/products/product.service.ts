@@ -9,6 +9,7 @@ import { CreateProductDto } from './dto/create-product.dto';
 import slugify from 'slugify';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { handlePrismaError } from '../../prisma/prisma-error.util';
+import { ShopStatus } from '../../generated/prisma';
 import {
   PRODUCTS_DEFAULT_LIMIT,
   PRODUCTS_DEFAULT_PAGE,
@@ -260,6 +261,12 @@ export class ProductService {
     if (product.shop.userId !== userId) {
       throw new ForbiddenException(
         'Bạn không có quyền chỉnh sửa sản phẩm của cửa hàng khác',
+      );
+    }
+
+    if (product.shop.status !== ShopStatus.ACTIVE) {
+      throw new ForbiddenException(
+        'Cửa hàng của bạn cần được kích hoạt để quản lý sản phẩm',
       );
     }
 
