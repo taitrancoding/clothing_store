@@ -3,7 +3,6 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
-  Logger,
 } from '@nestjs/common';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { UpdateOrderDto } from './dto/update-order.dto';
@@ -14,14 +13,22 @@ import {
   PaymentStatus,
   PaymentMethod,
   CancellationStatus,
+  ProductStatus,
+  ShopStatus,
+  VariantStatus,
 } from '../../generated/prisma';
 import { InventoryService } from '../inventory/inventory.service';
-import { StockGateService } from '../inventory/stock-gate.service';
 import {
   isRetryablePrismaError,
   handlePrismaError,
 } from '../../prisma/prisma-error.util';
 import { CANCELLATION_REASON_LABELS } from './cancellation-reason';
+import {
+  cartEmptyError,
+  cartItemsChangedError,
+  cartItemUnavailableError,
+  outOfStockError,
+} from './checkout-errors';
 import { CancelOrderDto } from './dto/cancel.order.dto';
 import { ReviewCancellationDto } from './dto/review-cancellation.dto';
 
@@ -34,183 +41,282 @@ const ALLOWED_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   [OrderStatus.DELIVERED]: [],
   [OrderStatus.CANCELLED]: [],
 };
+
+/**
+ * Các cột checkout cần của một dòng giỏ. Dùng chung cho lần đọc trước (ngoài transaction)
+ * và lần đọc lại sau khi lấy khóa, để so được hai lần với nhau.
+ */
+const CHECKOUT_LINE_SELECT = {
+  id: true,
+  quantity: true,
+  productVariantId: true,
+  productVariant: {
+    select: {
+      id: true,
+      price: true,
+      status: true,
+      inventory: { select: { stock: true } },
+      product: {
+        select: {
+          id: true,
+          name: true,
+          status: true,
+          shopId: true,
+          shop: { select: { id: true, status: true } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.CartItemSelect;
+
+type CheckoutLine = Prisma.CartItemGetPayload<{
+  select: typeof CHECKOUT_LINE_SELECT;
+}>;
+
+/**
+ * Thứ tự khóa dòng inventory dùng chung: productVariantId tăng dần.
+ * Checkout trừ kho theo thứ tự này; hủy đơn (restoreOrderInventory) và duyệt
+ * hủy (approveCancellation) hoàn kho cũng theo thứ tự này. Mọi transaction ghi nhiều dòng
+ * inventory khóa các dòng theo cùng một thứ tự nên không tạo vòng chờ (deadlock 40P01).
+ * So sánh chuỗi thường (không localeCompare) để không phụ thuộc locale của máy chủ.
+ */
+function compareByVariantId(
+  a: { productVariantId: string },
+  b: { productVariantId: string },
+): number {
+  if (a.productVariantId === b.productVariantId) return 0;
+  return a.productVariantId < b.productVariantId ? -1 : 1;
+}
+
+/** Quyết định Q4: biến thể, sản phẩm và shop đều phải ACTIVE mới được đặt. */
+function isLineAvailable(line: CheckoutLine): boolean {
+  const variant = line.productVariant;
+  return (
+    variant.status === VariantStatus.ACTIVE &&
+    variant.product.status === ProductStatus.ACTIVE &&
+    variant.product.shop.status === ShopStatus.ACTIVE
+  );
+}
+
 @Injectable()
 export class OrderService {
-  private readonly logger = new Logger(OrderService.name);
-
   constructor(
     private prisma: PrismaService,
     private inventory: InventoryService,
-    private stockGate: StockGateService,
   ) {}
 
-  // Tạo đơn hàng từ giỏ hiện tại
+  /**
+   * Đặt hàng từ giỏ của người gọi, tách một đơn cho mỗi shop. Tất cả hoặc không.
+   * - Có dto.cartItemIds: chỉ đặt các dòng đó, mỗi dòng đặt toàn bộ số lượng đang có trong giỏ.
+   * - Không gửi: đặt toàn bộ giỏ như trước. Danh sách dòng được chốt ở lần đọc đầu; dòng thêm
+   *   vào giỏ sau lúc đó không bị đặt, cũng không bị xóa.
+   *
+   * Thứ tự: đọc trước → transaction (khóa → đọc lại và so → kiểm tra ACTIVE → trừ kho → tạo đơn
+   * → xóa đúng các dòng đã đặt). Hết hàng chỉ do câu UPDATE có điều kiện trong transaction quyết
+   * định; trước transaction không có lớp giữ chỗ hay cổng chặn nào.
+   */
   async createOrder(userId: string, dto: CreateOrderDto) {
-    // kiểm tra giỏ hàng
-    const cart = await this.prisma.cart.findUnique({
-      where: { userId },
-      include: {
-        items: {
-          include: {
-            productVariant: {
-              include: {
-                product: {
-                  select: { id: true, name: true, shopId: true },
-                },
-              },
+    // Bước 1 — đọc trước (ngoài transaction, chưa khóa): chốt danh sách dòng sẽ đặt và báo lỗi
+    // giỏ sớm. Không kết luận hết hàng ở đây; transaction sẽ đọc lại và so với bản này.
+    const { cartId, lines } = await this.readCheckoutLines(
+      userId,
+      dto.cartItemIds,
+    );
+    const lineIds = lines.map((line) => line.id);
+
+    // Bước 2 — transaction DB: chốt chặn duy nhất về tồn kho.
+    return this.withOrderLock(userId, async (tx) => {
+      // Mỗi lần thử chạy lại từ đầu với dữ liệu đọc mới, không dùng kết quả lần trước.
+      const current = await this.rereadCheckoutLines(tx, cartId, lines);
+
+      for (const line of current) {
+        const variantId = line.productVariantId;
+        const variantName = line.productVariant.product.name;
+
+        // UPDATE … WHERE stock >= số lượng: kiểm tra đủ hàng và trừ trong cùng một câu.
+        // Chưa có bản ghi inventory thì coi như hết hàng.
+        const deducted =
+          line.productVariant.inventory !== null &&
+          (await this.inventory.deductStock(tx, variantId, line.quantity));
+        if (!deducted) {
+          throw outOfStockError(`Sản phẩm "${variantName}" hiện đã hết hàng`, [
+            line.id,
+          ]);
+        }
+      }
+
+      const linesByShop = new Map<string, CheckoutLine[]>();
+      for (const line of current) {
+        const shopId = line.productVariant.product.shopId;
+        const shopLines = linesByShop.get(shopId) ?? [];
+        shopLines.push(line);
+        linesByShop.set(shopId, shopLines);
+      }
+
+      const createdOrders = [];
+
+      for (const shopLines of linesByShop.values()) {
+        let shopTotalPrice = 0;
+        const orderItemsData = [];
+
+        // Giá và số lượng là dữ liệu vừa đọc trong transaction, không lấy từ client.
+        for (const line of shopLines) {
+          const variant = line.productVariant;
+          const itemTotal = variant.price * line.quantity;
+          shopTotalPrice += itemTotal;
+
+          orderItemsData.push({
+            productVariantId: variant.id,
+            quantity: line.quantity,
+            price: variant.price,
+          });
+        }
+        const order = await tx.order.create({
+          data: {
+            userId,
+            totalPrice: shopTotalPrice,
+            receiverName: dto.receiverName,
+            phone: dto.phone,
+            shippingAddress: dto.shippingAddress,
+            status: OrderStatus.PENDING,
+            items: {
+              create: orderItemsData,
             },
           },
-        },
-      },
-    });
-
-    if (!cart || cart.items.length == 0) {
-      throw new BadRequestException(
-        'Giỏ hàng của bạn đang trống, không thể đặt hàng',
-      );
-    }
-
-    // Bước 1 — cổng chặn sớm trên Redis (xem StockGateService).
-    // Redis chỉ giúp từ chối nhanh; quyết định cuối cùng về tồn kho nằm ở
-    // câu UPDATE có điều kiện trong transaction bên dưới.
-    const reservedItems: { variantId: string; quantity: number }[] = [];
-
-    try {
-      for (const cartItem of cart.items) {
-        const variantId = cartItem.productVariantId;
-        const quantity = cartItem.quantity;
-
-        const reserved = await this.stockGate.reserve(variantId, quantity);
-        if (!reserved) {
-          throw new BadRequestException(
-            `Sản phẩm "${cartItem.productVariant.product.name}" hiện đã hết hàng`,
-          );
-        }
-
-        reservedItems.push({ variantId, quantity });
-      }
-    } catch (error) {
-      // Trả lại những gì đã giữ cho các sản phẩm trước đó trong giỏ.
-      await this.releaseReservedItems(reservedItems);
-
-      if (error instanceof BadRequestException) {
-        throw error;
-      }
-      this.logger.error(
-        'Lỗi khi giữ tồn kho tạm trên Redis',
-        error instanceof Error ? error.stack : String(error),
-      );
-      throw new BadRequestException('Lỗi xử lý tồn kho tạm thời');
-    }
-
-    // Bước 2 — transaction DB (chốt chặn thật sự).
-    // Ghi lại biến thể bị DB từ chối để xóa bộ đếm Redis đang sai của nó.
-    let variantRejectedByDb: string | null = null;
-
-    try {
-      return await this.withOrderLock(userId, async (tx) => {
-        for (const cartItem of cart.items) {
-          const variantId = cartItem.productVariantId;
-          const requestedQty = cartItem.quantity;
-          const variantName = cartItem.productVariant.product.name;
-
-          const deducted = await this.inventory.deductStock(
-            tx,
-            variantId,
-            requestedQty,
-          );
-          if (!deducted) {
-            variantRejectedByDb = variantId;
-            throw new BadRequestException(
-              `Sản phẩm ${variantName} hiện đã hết hàng`,
-            );
-          }
-        }
-
-        const itemsByShop = new Map<string, typeof cart.items>();
-        for (const item of cart.items) {
-          const shopId = item.productVariant.product.shopId;
-          if (!itemsByShop.has(shopId)) {
-            itemsByShop.set(shopId, []);
-          }
-          itemsByShop.get(shopId).push(item);
-        }
-
-        const createdOrders = [];
-
-        for (const items of itemsByShop.values()) {
-          let shopTotalPrice = 0;
-          const orderItemsData = [];
-
-          for (const cartItem of items) {
-            const variant = cartItem.productVariant;
-            const itemTotal = variant.price * cartItem.quantity;
-            shopTotalPrice += itemTotal;
-
-            orderItemsData.push({
-              productVariantId: variant.id,
-              quantity: cartItem.quantity,
-              price: variant.price,
-            });
-          }
-          const order = await tx.order.create({
-            data: {
-              userId,
-              totalPrice: shopTotalPrice,
-              receiverName: dto.receiverName,
-              phone: dto.phone,
-              shippingAddress: dto.shippingAddress,
-              status: OrderStatus.PENDING,
-              items: {
-                create: orderItemsData,
-              },
-            },
-            include: {
-              items: {
-                include: {
-                  productVariant: {
-                    include: {
-                      product: { select: { name: true, shopId: true } },
-                      color: true,
-                      size: true,
-                    },
+          include: {
+            items: {
+              include: {
+                productVariant: {
+                  include: {
+                    product: { select: { name: true, shopId: true } },
+                    color: true,
+                    size: true,
                   },
                 },
               },
             },
-          });
-          createdOrders.push(order);
-        }
-        // Xóa giỏ hàng khi đặt hàng thành công
-        await tx.cartItem.deleteMany({
-          where: { cartId: cart.id },
-        });
-        return {
-          message: 'Đặt hàng thành công',
-          data: {
-            totalOrdersCreated: createdOrders.length,
-            orders: createdOrders,
           },
-        };
-      });
-    } catch (dbError) {
-      // Đơn không được tạo → trả lại số đã giữ trên Redis.
-      await this.releaseReservedItems(reservedItems);
-      if (variantRejectedByDb !== null) {
-        // Redis cho qua nhưng DB báo không đủ hàng → bộ đếm Redis đang cao hơn
-        // thực tế. Xóa đi để request sau nạp lại số đúng từ DB.
-        await this.stockGate.invalidate(variantRejectedByDb);
+        });
+        createdOrders.push(order);
       }
-      throw dbError;
-    }
+
+      // Chỉ xóa đúng các dòng vừa đặt, không bao giờ xóa theo cả giỏ.
+      // Số dòng xóa được phải bằng số dòng đã đặt. Thiếu nghĩa là có dòng vừa biến mất ngoài
+      // khóa của người mua (vd. seller xóa biến thể, CartItem bị xóa dây chuyền) → rollback.
+      const deleted = await tx.cartItem.deleteMany({
+        where: { cartId, id: { in: lineIds } },
+      });
+      if (deleted.count !== lineIds.length) {
+        throw cartItemsChangedError(lineIds);
+      }
+
+      return {
+        message: 'Đặt hàng thành công',
+        data: {
+          totalOrdersCreated: createdOrders.length,
+          orders: createdOrders,
+          checkedOutCartItemIds: lineIds,
+        },
+      };
+    });
   }
 
-  /** Trả lại số đã giữ trên Redis. StockGateService.release không ném lỗi. */
-  private async releaseReservedItems(
-    items: { variantId: string; quantity: number }[],
-  ): Promise<void> {
-    for (const item of items) {
-      await this.stockGate.release(item.variantId, item.quantity);
+  /**
+   * Bước 1 của checkout: đọc trước các dòng sẽ đặt, chỉ trong giỏ của người gọi.
+   * - Không gửi cartItemIds: mọi dòng hiện có (hành vi cũ). Giỏ trống → 400 CART_EMPTY.
+   * - Có cartItemIds: chỉ các dòng đó. Mã không có trong giỏ của người gọi (đã xóa, đã đặt ở tab
+   *   khác, hay thuộc giỏ người khác) → 409 CART_ITEMS_CHANGED, cùng một phản hồi cho mọi
+   *   trường hợp; danh sách mã trong lỗi chỉ gồm mã chính người gọi đã gửi.
+   * - Dòng có biến thể/sản phẩm/shop không ACTIVE → 409 CART_ITEM_UNAVAILABLE.
+   * Trả về các dòng đã sắp theo productVariantId.
+   */
+  private async readCheckoutLines(
+    userId: string,
+    cartItemIds: string[] | undefined,
+  ): Promise<{ cartId: string; lines: CheckoutLine[] }> {
+    // DTO đã chặn mã trùng; bỏ trùng ở đây để service vẫn đúng nếu được gọi không qua DTO.
+    const requestedIds =
+      cartItemIds === undefined ? undefined : [...new Set(cartItemIds)];
+
+    const cart = await this.prisma.cart.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        items: {
+          where: requestedIds ? { id: { in: requestedIds } } : undefined,
+          select: CHECKOUT_LINE_SELECT,
+        },
+      },
+    });
+    const found = cart?.items ?? [];
+
+    if (requestedIds) {
+      const foundIds = new Set(found.map((line) => line.id));
+      const missing = requestedIds.filter((id) => !foundIds.has(id));
+      if (missing.length > 0) {
+        throw cartItemsChangedError(missing);
+      }
+    }
+    if (!cart || found.length === 0) {
+      throw cartEmptyError();
+    }
+
+    const lines = [...found].sort(compareByVariantId);
+    this.assertLinesAvailable(lines);
+    return { cartId: cart.id, lines };
+  }
+
+  /**
+   * Trong transaction, ngay sau khóa advisory: đọc lại đúng các dòng của lần đọc trước, trong giỏ
+   * của người gọi. Read Committed nên câu này thấy mọi thay đổi đã commit trước nó, kể cả thao tác
+   * giỏ vừa nhả cùng khóa.
+   * So với lần đọc trước (lần chốt danh sách dòng sẽ đặt): dòng mất, đổi biến thể hoặc đổi số
+   * lượng → 409 CART_ITEMS_CHANGED. Sau đó kiểm tra lại ACTIVE.
+   * Trả về dữ liệu vừa đọc (giá, trạng thái mới nhất), giữ thứ tự của lần đọc trước.
+   */
+  private async rereadCheckoutLines(
+    tx: TxClient,
+    cartId: string,
+    snapshot: CheckoutLine[],
+  ): Promise<CheckoutLine[]> {
+    const rows = await tx.cartItem.findMany({
+      where: { cartId, id: { in: snapshot.map((line) => line.id) } },
+      select: CHECKOUT_LINE_SELECT,
+    });
+    const rowsById = new Map(rows.map((row) => [row.id, row]));
+
+    const current: CheckoutLine[] = [];
+    const changed: string[] = [];
+    for (const before of snapshot) {
+      const now = rowsById.get(before.id);
+      if (
+        now &&
+        now.productVariantId === before.productVariantId &&
+        now.quantity === before.quantity
+      ) {
+        current.push(now);
+      } else {
+        changed.push(before.id);
+      }
+    }
+    if (changed.length > 0) {
+      throw cartItemsChangedError(changed);
+    }
+
+    this.assertLinesAvailable(current);
+    return current;
+  }
+
+  /** Q4: dòng nào có biến thể, sản phẩm hoặc shop không ACTIVE → 409 CART_ITEM_UNAVAILABLE. */
+  private assertLinesAvailable(lines: CheckoutLine[]): void {
+    const unavailable = lines.filter((line) => !isLineAvailable(line));
+    if (unavailable.length > 0) {
+      throw cartItemUnavailableError(
+        unavailable.map((line) => ({
+          id: line.id,
+          productName: line.productVariant.product.name,
+        })),
+      );
     }
   }
 
@@ -445,8 +551,6 @@ export class OrderService {
 
   // Người dùng gửi form hủy đơn (kèm lý do, ảnh/video minh chứng) -> hoàn kho + hẹn hoàn tiền
   async cancelOrder(orderId: string, userId: string, dto: CancelOrderDto) {
-    const variantIdsToInvalidate: string[] = [];
-
     try {
       const result = await this.prisma.$transaction(async (tx) => {
         // Khóa dòng order để chống 2 request hủy trùng gây hoàn kho 2 lần
@@ -510,11 +614,7 @@ export class OrderService {
           },
         });
 
-        const restoredVariants = await this.restoreOrderInventory(
-          tx,
-          order.items,
-        );
-        variantIdsToInvalidate.push(...restoredVariants);
+        await this.restoreOrderInventory(tx, order.items);
 
         return {
           message: 'Hủy đơn hàng thành công',
@@ -528,11 +628,6 @@ export class OrderService {
           },
         };
       });
-
-      // Xóa cache Redis sau khi DB đã commit thành công
-      for (const variantId of new Set(variantIdsToInvalidate)) {
-        await this.stockGate.invalidate(variantId);
-      }
 
       return result;
     } catch (error) {
@@ -614,9 +709,7 @@ export class OrderService {
       });
     }
 
-    // Nếu chuyển sang CANCELLED -> khóa dòng order, hoàn kho và invalidate Redis
-    const variantIdsToInvalidate: string[] = [];
-
+    // Nếu chuyển sang CANCELLED -> khóa dòng order và hoàn kho
     const updatedOrder = await this.prisma.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<{ id: string }[]>(
         Prisma.sql`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`,
@@ -641,18 +734,10 @@ export class OrderService {
         data: { status: OrderStatus.CANCELLED },
       });
 
-      const restoredVariants = await this.restoreOrderInventory(
-        tx,
-        existing.items,
-      );
-      variantIdsToInvalidate.push(...restoredVariants);
+      await this.restoreOrderInventory(tx, existing.items);
 
       return updated;
     });
-
-    for (const variantId of new Set(variantIdsToInvalidate)) {
-      await this.stockGate.invalidate(variantId);
-    }
 
     return updatedOrder;
   }
@@ -686,6 +771,16 @@ export class OrderService {
     };
   }
 
+  /**
+   * Chạy work trong một transaction Read Committed (quyết định Q3). Câu đầu tiên là khóa advisory
+   * theo userId, cùng khóa với các thao tác giỏ (CartService.withCartLock), nên checkout và thao
+   * tác giỏ của cùng một người chạy lần lượt. Với Read Committed, mỗi câu sau khóa thấy dữ liệu
+   * đã commit trước nó; Serializable thì giữ snapshot lấy từ lúc chờ khóa.
+   *
+   * Thử lại tối đa 3 lần với P2034 (deadlock/xung đột ghi) và P2028 (lỗi API transaction, vd. quá
+   * thời gian). Mỗi lần thử là transaction mới: lấy khóa lại, work chạy lại từ đầu (đọc lại giỏ).
+   * Lỗi nghiệp vụ (HttpException) không được thử lại: handlePrismaError ném lại nguyên lỗi.
+   */
   private async withOrderLock<T>(
     userId: string,
     work: (tx: TxClient) => Promise<T>,
@@ -700,7 +795,7 @@ export class OrderService {
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashText(${userId}))`;
             return work(tx);
           },
-          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+          { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
         );
       } catch (error) {
         lastError = error;
@@ -716,17 +811,17 @@ export class OrderService {
   private async restoreOrderInventory(
     tx: TxClient,
     items: { productVariantId: string; quantity: number }[],
-  ): Promise<string[]> {
-    const restoredVariantIds: string[] = [];
-    for (const item of items) {
+  ): Promise<void> {
+    // Hoàn kho theo thứ tự khóa chung (compareByVariantId), không theo thứ tự dòng hàng do DB
+    // trả về. Sắp xếp trên bản sao để không đổi mảng của bên gọi.
+    const itemsInLockOrder = [...items].sort(compareByVariantId);
+    for (const item of itemsInLockOrder) {
       await this.inventory.restoreStock(
         tx,
         item.productVariantId,
         item.quantity,
       );
-      restoredVariantIds.push(item.productVariantId);
     }
-    return restoredVariantIds;
   }
 
   async approveCancellation(
@@ -770,8 +865,12 @@ export class OrderService {
         );
       }
 
-      // 1. Hoàn trả tồn kho cho từng biến thể
-      for (const item of cancellation.order.items) {
+      // 1. Hoàn trả tồn kho cho từng biến thể, theo thứ tự khóa chung (compareByVariantId)
+      // để không tạo vòng chờ với checkout đang trừ kho cùng các biến thể.
+      const itemsInLockOrder = [...cancellation.order.items].sort(
+        compareByVariantId,
+      );
+      for (const item of itemsInLockOrder) {
         await tx.inventory.upsert({
           where: { productVariantId: item.productVariantId },
           create: {

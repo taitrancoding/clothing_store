@@ -10,7 +10,6 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { Prisma } from '../../generated/prisma';
 import { handlePrismaError } from '../../prisma/prisma-error.util';
 import { AdjustStockDto } from './dto/adjust-stock.dto';
-import { StockGateService } from './stock-gate.service';
 import {
   INVENTORY_DEFAULT_PAGE_SIZE,
   INVENTORY_MAX_PAGE_SIZE,
@@ -23,10 +22,7 @@ type TxClient = Prisma.TransactionClient;
 export class InventoryService {
   private readonly logger = new Logger(InventoryService.name);
 
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly stockGate: StockGateService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   // 1. Người bán xem tồn kho các biến thể thuộc shop của mình
   async getShopInventory(
@@ -114,10 +110,6 @@ export class InventoryService {
       if (error instanceof HttpException) throw error;
       handlePrismaError(error);
     }
-
-    // Tồn kho trong DB vừa đổi ngoài luồng đặt hàng → xóa bộ đếm Redis để
-    // lần đặt hàng kế tiếp nạp lại số đúng. Làm SAU khi DB đã ghi xong.
-    await this.stockGate.invalidate(variantId);
 
     // TODO: khi có bảng stock_movements, ghi lịch sử xuất nhập kho vào đó
     this.logger.log(

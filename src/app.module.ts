@@ -4,7 +4,6 @@ import { AppService } from './app.service';
 import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
 import { CacheModule } from '@nestjs/cache-manager';
-import { redisStore } from 'cache-manager-redis-yet';
 import { ProductModule } from './products/product.module';
 import { CategoryModule } from './category/category.module';
 import { BrandModule } from './brand/brand.module';
@@ -13,7 +12,6 @@ import { OrderModule } from './order/order.module';
 import { AddressModule } from './address/address.module';
 import { ShopModule } from './shop/shop.module';
 import { PaymentModule } from './payment/payment.module';
-import { RedisModule } from './redis/redis.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { ReviewModule } from './review/review.module';
@@ -21,18 +19,11 @@ import { UploadModule } from './upload/upload.module';
 import { StatsModule } from './stats/stats.module';
 @Module({
   imports: [
-    CacheModule.registerAsync({
-      isGlobal: true,
-      useFactory: async () => ({
-        store: await redisStore({
-          socket: {
-            host: process.env.REDIS_HOST || 'redis',
-            port: parseInt(process.env.REDIS_PORT || '6379', 10),
-          },
-          ttl: 60000,
-        }),
-      }),
-    }),
+    // Cache in-memory toàn cục (JwtAuthGuard dùng). Cấu hình cũ
+    // `store: redisStore(...)` không có tác dụng vì @nestjs/cache-manager 12
+    // chỉ đọc `stores`: cache vốn đã chạy in-memory, còn client Redis kia kết
+    // nối mà không được dùng và làm tiến trình thoát khi Redis mất (Q2).
+    CacheModule.register({ isGlobal: true }),
     ThrottlerModule.forRoot([
       {
         ttl: 60000,
@@ -49,7 +40,6 @@ import { StatsModule } from './stats/stats.module';
     AddressModule,
     ShopModule,
     PaymentModule,
-    RedisModule,
     InventoryModule,
     ReviewModule,
     UploadModule,
