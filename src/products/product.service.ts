@@ -33,6 +33,12 @@ import {
  */
 const VARIANT_NOT_IN_PRODUCT_MESSAGE = 'Không tìm thấy bản ghi tương ứng';
 
+/**
+ * F5b: như trên, cho ID ảnh trong `dto.images` không thuộc sản phẩm đang sửa. Cùng phản hồi với
+ * ID ảnh không tồn tại (P2025 → 404), để không dò được ảnh tồn tại hay thuộc về ai.
+ */
+const IMAGE_NOT_IN_PRODUCT_MESSAGE = 'Không tìm thấy bản ghi tương ứng';
+
 @Injectable()
 export class ProductService {
   // Inject prismaService vao de giao tiep voi db
@@ -323,6 +329,12 @@ export class ProductService {
           incomingVariantIds,
         );
 
+        // F5b: tương tự cho ảnh đã có (có id), cũng trước mọi lệnh ghi.
+        const incomingImageIds = (dto.images ?? [])
+          .filter((img) => Boolean(img.id))
+          .map((img) => img.id!);
+        await this.assertImagesBelongToProduct(tx, productId, incomingImageIds);
+
         await tx.product.update({
           where: { id: productId },
           data: {
@@ -405,10 +417,6 @@ export class ProductService {
         }
 
         if (dto.images) {
-          const incomingImageIds = dto.images
-            .filter((img) => Boolean(img.id))
-            .map((img) => img.id);
-
           await tx.productImage.deleteMany({
             where: {
               productId,
@@ -418,8 +426,10 @@ export class ProductService {
 
           for (const [index, img] of dto.images.entries()) {
             if (img.id) {
+              // Lọc thêm theo productId (phòng thủ nhiều lớp): ID đã được xác minh ở đầu
+              // transaction; nếu không khớp, Prisma ném P2025 → 404 như ID không tồn tại.
               await tx.productImage.update({
-                where: { id: img.id },
+                where: { id: img.id, productId },
                 data: {
                   url: img.url,
                   alt: img.alt,
@@ -489,6 +499,28 @@ export class ProductService {
     });
     if (owned.length !== uniqueIds.length) {
       throw new NotFoundException(VARIANT_NOT_IN_PRODUCT_MESSAGE);
+    }
+  }
+
+  /**
+   * F5b: xác minh mọi ID ảnh đều thuộc `productId`. Cùng cách với
+   * assertVariantsBelongToProduct: một truy vấn lọc theo id và productId, ID trùng tính một lần,
+   * thiếu ID nào thì 404 với thông điệp như ID không tồn tại.
+   */
+  private async assertImagesBelongToProduct(
+    tx: Prisma.TransactionClient,
+    productId: string,
+    imageIds: string[],
+  ): Promise<void> {
+    const uniqueIds = [...new Set(imageIds)];
+    if (uniqueIds.length === 0) return;
+
+    const owned = await tx.productImage.findMany({
+      where: { id: { in: uniqueIds }, productId },
+      select: { id: true },
+    });
+    if (owned.length !== uniqueIds.length) {
+      throw new NotFoundException(IMAGE_NOT_IN_PRODUCT_MESSAGE);
     }
   }
 
