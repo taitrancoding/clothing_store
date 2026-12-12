@@ -9,7 +9,7 @@ import { CreateProductDto } from './dto/create-product.dto';
 import slugify from 'slugify';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { handlePrismaError } from '../../prisma/prisma-error.util';
-import { ShopStatus } from '../../generated/prisma';
+import { Prisma, ShopStatus } from '../../generated/prisma';
 import {
   PRODUCTS_DEFAULT_LIMIT,
   PRODUCTS_DEFAULT_PAGE,
@@ -25,6 +25,13 @@ import {
   isWellFormedProductSlug,
   publicProductWhere,
 } from './product-query';
+
+/**
+ * Phản hồi khi `dto.variants` có ID biến thể không thuộc sản phẩm đang sửa. Dùng đúng phản hồi
+ * mà ID không tồn tại vẫn nhận (P2025 → 404 qua handlePrismaError), để người gọi không phân
+ * biệt được "không tồn tại" với "thuộc sản phẩm/shop khác".
+ */
+const VARIANT_NOT_IN_PRODUCT_MESSAGE = 'Không tìm thấy bản ghi tương ứng';
 
 @Injectable()
 export class ProductService {
@@ -304,6 +311,18 @@ export class ProductService {
       }
 
       const updatedProduct = await this.prisma.$transaction(async (tx) => {
+        // F5: mọi biến thể đã có (có id) phải thuộc đúng sản phẩm trong URL — sản phẩm mà
+        // verifyProductOwnership đã xác minh. Kiểm tra trước mọi lệnh ghi; sai một ID là từ
+        // chối cả request, không ghi gì.
+        const incomingVariantIds = (dto.variants ?? [])
+          .filter((v) => Boolean(v.id))
+          .map((v) => v.id!);
+        await this.assertVariantsBelongToProduct(
+          tx,
+          productId,
+          incomingVariantIds,
+        );
+
         await tx.product.update({
           where: { id: productId },
           data: {
@@ -318,10 +337,6 @@ export class ProductService {
         });
 
         if (dto.variants) {
-          const incomingVariantIds = dto.variants
-            .filter((v) => Boolean(v.id))
-            .map((v) => v.id!);
-
           const variantsToRemove = await tx.productVariant.findMany({
             where: {
               productId,
@@ -343,6 +358,7 @@ export class ProductService {
           if (variantsToRemove.length > 0) {
             await tx.productVariant.deleteMany({
               where: {
+                productId,
                 id: { in: variantsToRemove.map((v) => v.id) },
               },
             });
@@ -350,14 +366,17 @@ export class ProductService {
 
           for (const [index, v] of dto.variants.entries()) {
             if (v.id) {
+              // Lọc thêm theo productId (phòng thủ nhiều lớp): ID đã được xác minh ở đầu
+              // transaction; nếu không khớp, Prisma ném P2025 → 404 như ID không tồn tại.
               await tx.productVariant.update({
-                where: { id: v.id },
+                where: { id: v.id, productId },
                 data: {
                   sizeId: v.sizeId,
                   colorId: v.colorId,
                   price: v.price,
                 },
               });
+              // v.id đã được xác minh thuộc productId ở đầu transaction.
               if (v.stock !== undefined) {
                 await tx.inventory.upsert({
                   where: { productVariantId: v.id },
@@ -448,6 +467,28 @@ export class ProductService {
       )
         throw error;
       handlePrismaError(error);
+    }
+  }
+
+  /**
+   * Xác minh mọi ID biến thể đều thuộc `productId`. Một truy vấn, lọc theo cả id và productId;
+   * ID trùng nhau chỉ tính một lần. Thiếu ID nào (không tồn tại hoặc thuộc sản phẩm/shop khác)
+   * thì ném 404 với cùng thông điệp như ID không tồn tại, không nêu biến thể thuộc về đâu.
+   */
+  private async assertVariantsBelongToProduct(
+    tx: Prisma.TransactionClient,
+    productId: string,
+    variantIds: string[],
+  ): Promise<void> {
+    const uniqueIds = [...new Set(variantIds)];
+    if (uniqueIds.length === 0) return;
+
+    const owned = await tx.productVariant.findMany({
+      where: { id: { in: uniqueIds }, productId },
+      select: { id: true },
+    });
+    if (owned.length !== uniqueIds.length) {
+      throw new NotFoundException(VARIANT_NOT_IN_PRODUCT_MESSAGE);
     }
   }
 
