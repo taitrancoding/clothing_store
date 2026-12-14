@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ConflictException,
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
@@ -650,7 +651,6 @@ export class OrderService {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: {
-        payment: true,
         items: {
           include: {
             productVariant: {
@@ -683,34 +683,12 @@ export class OrderService {
       }
     }
 
-    const allowedNext = ALLOWED_ORDER_TRANSITIONS[order.status] ?? [];
-    if (!allowedNext.includes(dto.status)) {
-      throw new BadRequestException(
-        `Không thể chuyển trạng thái đơn từ ${order.status} sang ${dto.status}`,
-      );
-    }
-
-    if (
-      (dto.status === OrderStatus.SHIPPED ||
-        dto.status === OrderStatus.DELIVERED) &&
-      order.payment &&
-      order.payment.method !== PaymentMethod.COD &&
-      order.payment.status !== PaymentStatus.SUCCESS
-    ) {
-      throw new BadRequestException(
-        'Đơn thanh toán chuyển khoản/QR chưa được xác nhận thanh toán thành công',
-      );
-    }
-
-    if (dto.status !== OrderStatus.CANCELLED) {
-      return this.prisma.order.update({
-        where: { id: orderId },
-        data: { status: dto.status },
-      });
-    }
-
-    // Nếu chuyển sang CANCELLED -> khóa dòng order và hoàn kho
-    const updatedOrder = await this.prisma.$transaction(async (tx) => {
+    // Lần đọc trên (ngoài transaction) CHỈ dùng để trả 404/403 sớm. Mọi quyết định chuyển trạng
+    // thái dưới đây dựa trên lần đọc lại SAU khi khóa dòng orders (PAYOUT-CANCEL-RACE, D1):
+    // giữa lần đọc trên và lúc có khóa, đơn có thể đã được giao, đã vào đợt chi trả hoặc đã hủy.
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Khóa dòng orders: cùng khóa và cùng thứ tự (orders trước inventories / Payment) với
+      //    cancelOrder, approveCancellation, confirmPayment và createShopPayout.
       const locked = await tx.$queryRaw<{ id: string }[]>(
         Prisma.sql`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`,
       );
@@ -718,28 +696,61 @@ export class OrderService {
         throw new NotFoundException('Không tìm thấy đơn hàng');
       }
 
-      const existing = await tx.order.findUnique({
+      // 2. Đọc lại đơn và thanh toán dưới khóa (Read Committed: thấy mọi thay đổi đã commit).
+      const current = await tx.order.findUnique({
         where: { id: orderId },
-        include: { items: true },
+        include: { items: true, payment: true },
       });
-      if (!existing) {
+      if (!current) {
         throw new NotFoundException('Không tìm thấy đơn hàng');
       }
-      if (existing.status === OrderStatus.CANCELLED) {
-        return existing;
+
+      // 3. Kiểm tra chuyển trạng thái theo trạng thái VỪA ĐỌC.
+      const allowedNext = ALLOWED_ORDER_TRANSITIONS[current.status] ?? [];
+      if (!allowedNext.includes(dto.status)) {
+        throw new BadRequestException(
+          `Không thể chuyển trạng thái đơn từ ${current.status} sang ${dto.status}`,
+        );
       }
 
-      const updated = await tx.order.update({
-        where: { id: orderId },
-        data: { status: OrderStatus.CANCELLED },
+      if (
+        (dto.status === OrderStatus.SHIPPED ||
+          dto.status === OrderStatus.DELIVERED) &&
+        current.payment &&
+        current.payment.method !== PaymentMethod.COD &&
+        current.payment.status !== PaymentStatus.SUCCESS
+      ) {
+        throw new BadRequestException(
+          'Đơn thanh toán chuyển khoản/QR chưa được xác nhận thanh toán thành công',
+        );
+      }
+
+      // 4. Không hủy đơn mà khoản thanh toán đã nằm trong đợt chi trả cho shop.
+      if (dto.status === OrderStatus.CANCELLED && current.payment?.payoutId) {
+        throw new BadRequestException(
+          'Khoản thanh toán của đơn này đã nằm trong đợt chi trả cho shop',
+        );
+      }
+
+      // 5. Cập nhật có điều kiện theo trạng thái vừa đọc: không ghi đè một trạng thái mới hơn.
+      //    Đang giữ khóa nên count luôn là 1; nếu khác, rollback toàn bộ.
+      const changed = await tx.order.updateMany({
+        where: { id: orderId, status: current.status },
+        data: { status: dto.status },
       });
+      if (changed.count !== 1) {
+        throw new ConflictException(
+          'Trạng thái đơn hàng vừa thay đổi, vui lòng tải lại và thử lại',
+        );
+      }
 
-      await this.restoreOrderInventory(tx, existing.items);
+      // 6. Hủy đơn: hoàn kho trong CÙNG transaction (lỗi hoàn kho → rollback cả trạng thái).
+      if (dto.status === OrderStatus.CANCELLED) {
+        await this.restoreOrderInventory(tx, current.items);
+      }
 
-      return updated;
+      return tx.order.findUniqueOrThrow({ where: { id: orderId } });
     });
-
-    return updatedOrder;
   }
 
   private calculateRefundPreview(
@@ -770,17 +781,6 @@ export class OrderService {
       refundWindowText: 'Trong vòng 24 - 48 giờ làm việc',
     };
   }
-
-  /**
-   * Chạy work trong một transaction Read Committed (quyết định Q3). Câu đầu tiên là khóa advisory
-   * theo userId, cùng khóa với các thao tác giỏ (CartService.withCartLock), nên checkout và thao
-   * tác giỏ của cùng một người chạy lần lượt. Với Read Committed, mỗi câu sau khóa thấy dữ liệu
-   * đã commit trước nó; Serializable thì giữ snapshot lấy từ lúc chờ khóa.
-   *
-   * Thử lại tối đa 3 lần với P2034 (deadlock/xung đột ghi) và P2028 (lỗi API transaction, vd. quá
-   * thời gian). Mỗi lần thử là transaction mới: lấy khóa lại, work chạy lại từ đầu (đọc lại giỏ).
-   * Lỗi nghiệp vụ (HttpException) không được thử lại: handlePrismaError ném lại nguyên lỗi.
-   */
   private async withOrderLock<T>(
     userId: string,
     work: (tx: TxClient) => Promise<T>,
@@ -829,6 +829,22 @@ export class OrderService {
     dto: ReviewCancellationDto,
   ) {
     return this.prisma.$transaction(async (tx) => {
+      // 1. Tìm đơn của yêu cầu (chưa khóa) chỉ để biết khóa dòng orders nào; order_id của một yêu
+      //    cầu hủy không đổi.
+      const target = await tx.orderCancellation.findUnique({
+        where: { id: cancellationId },
+        select: { orderId: true },
+      });
+      if (!target) {
+        throw new NotFoundException('Không tìm thấy yêu cầu hủy đơn');
+      }
+
+      // 2. Khóa dòng orders: cùng khóa và cùng thứ tự (orders trước inventories) với cancelOrder,
+      //    updateStatus → CANCELLED và xác nhận thanh toán. Mọi thao tác đổi trạng thái của đơn này
+      //    chạy lần lượt.
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${target.orderId} FOR UPDATE`;
+
+      // 3. Đọc lại SAU khi có khóa (Read Committed: thấy mọi thay đổi đã commit trước đó).
       const cancellation = await tx.orderCancellation.findUnique({
         where: { id: cancellationId },
         include: {
@@ -865,31 +881,31 @@ export class OrderService {
         );
       }
 
-      // 1. Hoàn trả tồn kho cho từng biến thể, theo thứ tự khóa chung (compareByVariantId)
-      // để không tạo vòng chờ với checkout đang trừ kho cùng các biến thể.
-      const itemsInLockOrder = [...cancellation.order.items].sort(
-        compareByVariantId,
-      );
-      for (const item of itemsInLockOrder) {
-        await tx.inventory.upsert({
-          where: { productVariantId: item.productVariantId },
-          create: {
-            productVariantId: item.productVariantId,
-            stock: item.quantity,
-          },
-          update: {
-            stock: { increment: item.quantity },
-          },
-        });
+      // 4. Giành quyền xử lý có điều kiện, TRƯỚC khi hoàn kho: chỉ đúng một transaction đổi được
+      //    PENDING_REVIEW → APPROVED. Đây là chốt thứ hai bên cạnh khóa dòng orders.
+      const claimed = await tx.orderCancellation.updateMany({
+        where: {
+          id: cancellationId,
+          status: CancellationStatus.PENDING_REVIEW,
+        },
+        data: { status: CancellationStatus.APPROVED },
+      });
+      if (claimed.count !== 1) {
+        throw new BadRequestException('Yêu cầu hủy đơn này đã được xử lý');
       }
 
-      // 2. Cập nhật trạng thái đơn hàng -> CANCELLED
+      // 5. Hoàn trả tồn kho cho từng biến thể, theo thứ tự khóa chung (compareByVariantId)
+      // để không tạo vòng chờ với checkout đang trừ kho cùng các biến thể. Dùng chung
+      // restoreStock với hủy đơn (cộng đủ số lượng; chỉ chặn tràn int4 → 409, rollback toàn bộ).
+      await this.restoreOrderInventory(tx, cancellation.order.items);
+
+      // 6. Cập nhật trạng thái đơn hàng -> CANCELLED
       await tx.order.update({
         where: { id: cancellation.orderId },
         data: { status: OrderStatus.CANCELLED },
       });
 
-      // 3. Nếu đơn đã thanh toán thành công thì đánh dấu REFUNDED & refundedAt
+      // 7. Nếu đơn đã thanh toán thành công thì đánh dấu REFUNDED & refundedAt
       const shouldRefund =
         cancellation.order.payment?.status === PaymentStatus.SUCCESS;
 
@@ -903,7 +919,7 @@ export class OrderService {
         });
       }
 
-      // 4. Cập nhật thông tin duyệt trên OrderCancellation
+      // 8. Cập nhật thông tin duyệt trên OrderCancellation (trạng thái đã là APPROVED từ bước 4)
       const updatedCancellation = await tx.orderCancellation.update({
         where: { id: cancellationId },
         data: {

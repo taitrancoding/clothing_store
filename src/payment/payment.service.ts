@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -427,10 +428,31 @@ export class PaymentService {
           );
         }
 
-        const eligiblePayments = await this.findEligiblePaymentsForShop(
-          tx,
-          shop.id,
-        );
+        // 1. Ứng viên: đọc KHÔNG khóa, chỉ để biết cần khóa những đơn nào.
+        const candidates = await this.findEligiblePaymentsForShop(tx, shop.id);
+        const candidateOrderIds = [
+          ...new Set(candidates.map((p) => p.orderId)),
+        ];
+
+        // 2. Khóa các đơn ứng viên theo id tăng dần (so sánh byte, COLLATE "C"). Đơn đang bị một
+        //    transaction khác khóa (vd. đang hủy) thì CHỜ, không bỏ qua.
+        const lockedOrders =
+          candidateOrderIds.length === 0
+            ? []
+            : await tx.$queryRaw<{ id: string }[]>(
+                Prisma.sql`SELECT id FROM orders WHERE id IN (${Prisma.join(candidateOrderIds)}) ORDER BY id COLLATE "C" FOR UPDATE`,
+              );
+
+        // 3. Đọc lại bằng câu query MỚI sau khi có khóa, chỉ trong các đơn đã khóa. Đơn vừa bị
+        //    hủy / đổi trạng thái trong lúc chờ khóa sẽ bị loại ở đây.
+        const eligiblePayments =
+          lockedOrders.length === 0
+            ? []
+            : await this.findEligiblePaymentsForShop(
+                tx,
+                shop.id,
+                lockedOrders.map((o) => o.id),
+              );
 
         if (eligiblePayments.length === 0) {
           throw new BadRequestException(
@@ -457,10 +479,22 @@ export class PaymentService {
           },
           include: { bankAccount: true },
         });
-        await tx.payment.updateMany({
-          where: { id: { in: eligiblePayments.map((p) => p.id) } },
+        // 4. Gắn Payment vào đợt chi trả CÓ ĐIỀU KIỆN; thiếu dù một dòng → rollback toàn bộ
+        //    (không tạo đợt chi trả một phần, tổng tiền luôn khớp các Payment được gắn).
+        const linked = await tx.payment.updateMany({
+          where: {
+            id: { in: eligiblePayments.map((p) => p.id) },
+            payoutId: null,
+            status: PaymentStatus.SUCCESS,
+            order: { status: OrderStatus.DELIVERED, cancellation: null },
+          },
           data: { payoutId: payout.id },
         });
+        if (linked.count !== eligiblePayments.length) {
+          throw new ConflictException(
+            'Dữ liệu thanh toán vừa thay đổi trong lúc tạo đợt chi trả, vui lòng thử lại',
+          );
+        }
 
         return {
           payout,
@@ -613,9 +647,11 @@ export class PaymentService {
   private async findEligiblePaymentsForShop(
     db: Prisma.TransactionClient | PrismaService,
     shopId: string,
+    orderIds?: string[],
   ) {
     return db.payment.findMany({
       where: {
+        ...(orderIds ? { orderId: { in: orderIds } } : {}),
         status: PaymentStatus.SUCCESS,
         payoutId: null,
         order: {
