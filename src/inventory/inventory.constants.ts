@@ -1,5 +1,5 @@
-/** Tồn kho tối đa của một biến thể. Cũng giữ cho cột INT không bị tràn số. */
 export const MAX_STOCK_PER_VARIANT = 1_000_000;
+export const STOCK_COLUMN_MAX = 2_147_483_647;
 
 /** Số lượng tối đa được cộng hoặc trừ trong một lần điều chỉnh. */
 export const MAX_STOCK_ADJUSTMENT = 1_000_000;

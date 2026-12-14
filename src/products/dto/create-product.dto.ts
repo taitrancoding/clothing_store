@@ -9,8 +9,10 @@ import {
   ValidateNested,
   IsUUID,
   IsEnum,
+  Max,
 } from 'class-validator';
 import { ProductStatus } from '../../../generated/prisma';
+import { MAX_STOCK_PER_VARIANT } from '../../inventory/inventory.constants';
 
 export class CreateVariantDto {
   @IsUUID('4', { message: 'Mã sizeId phải là định dạng UUID hợp lệ' })
@@ -27,6 +29,10 @@ export class CreateVariantDto {
 
   @IsInt({ message: 'Số lượng tồn kho phải là số nguyên' })
   @Min(0, { message: 'Tồn kho không được âm' })
+  // F4: cùng giới hạn với InventoryService (tạo sản phẩm và biến thể mới khi sửa sản phẩm).
+  @Max(MAX_STOCK_PER_VARIANT, {
+    message: `Tồn kho của một biến thể không được vượt quá ${MAX_STOCK_PER_VARIANT}`,
+  })
   stock: number;
 }
 

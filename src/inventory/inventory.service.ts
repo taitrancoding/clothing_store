@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   Injectable,
@@ -14,6 +15,7 @@ import {
   INVENTORY_DEFAULT_PAGE_SIZE,
   INVENTORY_MAX_PAGE_SIZE,
   MAX_STOCK_PER_VARIANT,
+  STOCK_COLUMN_MAX,
 } from './inventory.constants';
 
 type TxClient = Prisma.TransactionClient;
@@ -253,54 +255,53 @@ export class InventoryService {
     variantId: string,
     quantity: number,
   ): Promise<void> {
-    if (!Number.isInteger(quantity) || quantity < 1) {
+    if (
+      !Number.isInteger(quantity) ||
+      quantity < 1 ||
+      quantity > STOCK_COLUMN_MAX
+    ) {
+      // Số lượng đến từ order_items.quantity (int4, > 0); giá trị khác là lỗi lập trình.
       throw new Error(`Số lượng hoàn kho không hợp lệ: ${quantity}`);
     }
 
-    const safeQuantity = Math.min(quantity, MAX_STOCK_PER_VARIANT);
+    const increment = () =>
+      tx.inventory.updateMany({
+        where: {
+          productVariantId: variantId,
+          stock: { gte: 0, lte: STOCK_COLUMN_MAX - quantity },
+        },
+        data: { stock: { increment: quantity } },
+      });
 
-    const updated = await tx.inventory.updateMany({
-      where: {
-        productVariantId: variantId,
-        stock: { lte: MAX_STOCK_PER_VARIANT - safeQuantity },
-      },
-      data: { stock: { increment: safeQuantity } },
+    if ((await increment()).count === 1) return;
+
+    const created = await tx.inventory.createMany({
+      data: [{ productVariantId: variantId, stock: quantity }],
+      skipDuplicates: true,
     });
+    if (created.count === 1) return;
 
-    if (updated.count === 1) {
-      return;
-    }
+    if ((await increment()).count === 1) return;
 
-    const existing = await tx.inventory.findUnique({
+    const current = await tx.inventory.findUnique({
       where: { productVariantId: variantId },
-      select: { id: true },
+      select: { stock: true },
     });
-
-    if (!existing) {
-      try {
-        await tx.inventory.create({
-          data: {
-            productVariantId: variantId,
-            stock: safeQuantity,
-          },
-        });
-        return;
-      } catch (error) {
-        const rowAlreadyExists =
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === 'P2002';
-        if (!rowAlreadyExists) throw error;
-      }
-    }
-
-    // Dòng đã tồn tại nhưng chạm trần MAX_STOCK_PER_VARIANT -> kẹp ở mức tối đa
-    await tx.inventory.updateMany({
-      where: { productVariantId: variantId },
-      data: { stock: MAX_STOCK_PER_VARIANT },
-    });
-
     this.logger.warn(
-      `Hoàn kho chạm trần tối đa (${MAX_STOCK_PER_VARIANT}) cho biến thể ${variantId} (quantity=${quantity})`,
+      `Từ chối hoàn kho: variant=${variantId} quantity=${quantity} stock=${current?.stock ?? 'không có dòng'} limit=${STOCK_COLUMN_MAX}`,
+    );
+    if (!current) {
+      throw new ConflictException(
+        'Dòng tồn kho của biến thể vừa bị xóa trong lúc hoàn kho. Thao tác đã bị hủy, không có thay đổi nào được ghi; hãy thử lại.',
+      );
+    }
+    if (current.stock < 0) {
+      throw new ConflictException(
+        `Tồn kho hiện tại của biến thể đang âm (${current.stock}), dữ liệu bất thường. Thao tác đã bị hủy, không có thay đổi nào được ghi.`,
+      );
+    }
+    throw new ConflictException(
+      `Không thể hoàn ${quantity} sản phẩm vào kho: tồn kho hiện tại (${current.stock}) cộng số hoàn sẽ vượt giới hạn kỹ thuật ${STOCK_COLUMN_MAX} của cột tồn kho. Thao tác đã bị hủy, không có thay đổi nào được ghi.`,
     );
   }
 }

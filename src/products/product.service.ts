@@ -26,18 +26,17 @@ import {
   publicProductWhere,
 } from './product-query';
 
-/**
- * Phản hồi khi `dto.variants` có ID biến thể không thuộc sản phẩm đang sửa. Dùng đúng phản hồi
- * mà ID không tồn tại vẫn nhận (P2025 → 404 qua handlePrismaError), để người gọi không phân
- * biệt được "không tồn tại" với "thuộc sản phẩm/shop khác".
- */
 const VARIANT_NOT_IN_PRODUCT_MESSAGE = 'Không tìm thấy bản ghi tương ứng';
-
-/**
- * F5b: như trên, cho ID ảnh trong `dto.images` không thuộc sản phẩm đang sửa. Cùng phản hồi với
- * ID ảnh không tồn tại (P2025 → 404), để không dò được ảnh tồn tại hay thuộc về ai.
- */
 const IMAGE_NOT_IN_PRODUCT_MESSAGE = 'Không tìm thấy bản ghi tương ứng';
+
+const STOCK_ON_EXISTING_VARIANT_MESSAGE =
+  'Không thể sửa tồn kho của biến thể đã có qua API sửa sản phẩm. Hãy dùng PATCH /inventory/variants/:variantId/stock (cộng/trừ theo delta).';
+
+/** Cùng quy ước thứ tự khóa với OrderService.compareByVariantId: so sánh chuỗi thường. */
+function compareIds(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
 
 @Injectable()
 export class ProductService {
@@ -335,6 +334,12 @@ export class ProductService {
           .map((img) => img.id!);
         await this.assertImagesBelongToProduct(tx, productId, incomingImageIds);
 
+        // F1: biến thể đã có (có id) không được kèm `stock`. Kiểm tra sau F5/F5b (ID ngoài quyền
+        // vẫn nhận 404 như trước) và trước mọi lệnh ghi: từ chối cả request, không ghi gì.
+        if ((dto.variants ?? []).some((v) => v.id && v.stock !== undefined)) {
+          throw new BadRequestException(STOCK_ON_EXISTING_VARIANT_MESSAGE);
+        }
+
         await tx.product.update({
           where: { id: productId },
           data: {
@@ -368,10 +373,28 @@ export class ProductService {
           }
 
           if (variantsToRemove.length > 0) {
+            const removeIds = variantsToRemove
+              .map((v) => v.id)
+              .sort(compareIds);
+            await this.lockInventoriesForDelete(tx, removeIds);
+
+            // Kiểm tra lại sau khi đã giữ khóa tồn kho: một checkout đang trừ kho các biến thể
+            // này có thể vừa commit đơn. Checkout phải trừ kho trước khi tạo dòng đơn, nên khi
+            // đã giữ các dòng inventories thì không còn đơn mới nào cho các biến thể này.
+            const ordered = await tx.orderItem.findFirst({
+              where: { productVariantId: { in: removeIds } },
+              select: { productVariant: { select: { sku: true } } },
+            });
+            if (ordered) {
+              throw new BadRequestException(
+                `Biến thể SKU ${ordered.productVariant.sku} đã có đơn hàng, không thể xóa`,
+              );
+            }
+
             await tx.productVariant.deleteMany({
               where: {
                 productId,
-                id: { in: variantsToRemove.map((v) => v.id) },
+                id: { in: removeIds },
               },
             });
           }
@@ -388,14 +411,7 @@ export class ProductService {
                   price: v.price,
                 },
               });
-              // v.id đã được xác minh thuộc productId ở đầu transaction.
-              if (v.stock !== undefined) {
-                await tx.inventory.upsert({
-                  where: { productVariantId: v.id },
-                  create: { productVariantId: v.id, stock: v.stock },
-                  update: { stock: v.stock },
-                });
-              }
+              // F1: không ghi tồn kho ở đây (xem STOCK_ON_EXISTING_VARIANT_MESSAGE).
             } else {
               const createdVariant = await tx.productVariant.create({
                 data: {
@@ -502,11 +518,14 @@ export class ProductService {
     }
   }
 
-  /**
-   * F5b: xác minh mọi ID ảnh đều thuộc `productId`. Cùng cách với
-   * assertVariantsBelongToProduct: một truy vấn lọc theo id và productId, ID trùng tính một lần,
-   * thiếu ID nào thì 404 với thông điệp như ID không tồn tại.
-   */
+  private async lockInventoriesForDelete(
+    tx: Prisma.TransactionClient,
+    variantIds: string[],
+  ): Promise<void> {
+    if (variantIds.length === 0) return;
+    await tx.$queryRaw`SELECT id FROM inventories WHERE product_variant_id IN (${Prisma.join(variantIds)}) ORDER BY product_variant_id COLLATE "C" FOR UPDATE`;
+  }
+
   private async assertImagesBelongToProduct(
     tx: Prisma.TransactionClient,
     productId: string,
