@@ -121,8 +121,27 @@ export class PaymentService {
       handlePrismaError(error);
     }
   }
-  async createPayment(orderId: string, method: PaymentMethod) {
-    const order = await this.prisma.order.findUnique({
+  async createPayment(actorId: string, orderId: string, method: PaymentMethod) {
+    return this.prisma.$transaction((tx) =>
+      this.createPaymentForOwnedOrder(tx, actorId, orderId, method),
+    );
+  }
+
+  private async createPaymentForOwnedOrder(
+    tx: Prisma.TransactionClient,
+    actorId: string,
+    orderId: string,
+    method: PaymentMethod,
+  ) {
+    // Đơn của người khác nhận cùng 404 với đơn không tồn tại, và không bị khóa.
+    const owned = await tx.$queryRaw<{ id: string }[]>(
+      Prisma.sql`SELECT id FROM orders WHERE id = ${orderId} AND "userId" = ${actorId} FOR UPDATE`,
+    );
+    if (owned.length === 0) {
+      throw new NotFoundException('Không tìm thấy đơn hàng');
+    }
+
+    const order = await tx.order.findUnique({
       where: { id: orderId },
       include: {
         payment: true,
@@ -154,7 +173,13 @@ export class PaymentService {
       );
     }
 
-    const platformAccount = await this.prisma.bankAccount.findFirst({
+    if (order.payment && order.payment.method !== method) {
+      throw new BadRequestException(
+        `Đơn hàng đã chọn phương thức thanh toán ${order.payment.method}, không thể đổi sang ${method}`,
+      );
+    }
+
+    const platformAccount = await tx.bankAccount.findFirst({
       where: {
         ownerType: BankAccountOwnerType.PLATFORM,
         shopId: null,
@@ -193,10 +218,9 @@ export class PaymentService {
     const split = calculateSplitAmounts(order.totalPrice, commissionRate);
 
     const payment = order.payment
-      ? await this.prisma.payment.update({
+      ? await tx.payment.update({
           where: { id: order.payment.id },
           data: {
-            method,
             paymentCode: transferContent,
             qrCodeUrl,
             commissionFee:
@@ -209,7 +233,7 @@ export class PaymentService {
                 : split.shopNetAmount,
           },
         })
-      : await this.prisma.payment.create({
+      : await tx.payment.create({
           data: {
             orderId,
             amount: order.totalPrice,

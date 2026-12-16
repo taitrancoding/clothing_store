@@ -713,17 +713,7 @@ export class OrderService {
         );
       }
 
-      if (
-        (dto.status === OrderStatus.SHIPPED ||
-          dto.status === OrderStatus.DELIVERED) &&
-        current.payment &&
-        current.payment.method !== PaymentMethod.COD &&
-        current.payment.status !== PaymentStatus.SUCCESS
-      ) {
-        throw new BadRequestException(
-          'Đơn thanh toán chuyển khoản/QR chưa được xác nhận thanh toán thành công',
-        );
-      }
+      this.assertPaymentAllowsShipping(dto.status, current.payment);
 
       // 4. Không hủy đơn mà khoản thanh toán đã nằm trong đợt chi trả cho shop.
       if (dto.status === OrderStatus.CANCELLED && current.payment?.payoutId) {
@@ -751,6 +741,43 @@ export class OrderService {
 
       return tx.order.findUniqueOrThrow({ where: { id: orderId } });
     });
+  }
+
+  private assertPaymentAllowsShipping(
+    targetStatus: OrderStatus,
+    payment: { method: PaymentMethod; status: PaymentStatus } | null,
+  ): void {
+    if (
+      targetStatus !== OrderStatus.SHIPPED &&
+      targetStatus !== OrderStatus.DELIVERED
+    ) {
+      return;
+    }
+
+    if (!payment) {
+      throw new BadRequestException(
+        'Đơn hàng chưa có thông tin thanh toán, không thể giao hàng',
+      );
+    }
+
+    if (payment.method === PaymentMethod.COD) {
+      // COD thu tiền khi giao, nên được giao khi thanh toán còn PENDING.
+      if (
+        payment.status !== PaymentStatus.PENDING &&
+        payment.status !== PaymentStatus.SUCCESS
+      ) {
+        throw new BadRequestException(
+          `Thanh toán COD của đơn đang ở trạng thái ${payment.status}, không thể giao hàng`,
+        );
+      }
+      return;
+    }
+
+    if (payment.status !== PaymentStatus.SUCCESS) {
+      throw new BadRequestException(
+        'Đơn thanh toán chuyển khoản/QR chưa được xác nhận thanh toán thành công',
+      );
+    }
   }
 
   private calculateRefundPreview(

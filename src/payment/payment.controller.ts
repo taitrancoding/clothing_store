@@ -71,8 +71,8 @@ export class PaymentController {
   @ApiOperation({
     summary: 'Khởi tạo thanh toán chuyển khoản và lấy link mã QR VietQR',
   })
-  createPaymentQr(@Body() dto: CreatePaymentDto) {
-    return this.paymentService.createPayment(dto.orderId, dto.method);
+  createPaymentQr(@CurrentActor() actor: Actor, @Body() dto: CreatePaymentDto) {
+    return this.paymentService.createPayment(actor.id, dto.orderId, dto.method);
   }
 
   @Patch('confirm/:orderId')
