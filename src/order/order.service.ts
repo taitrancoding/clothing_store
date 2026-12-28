@@ -452,6 +452,8 @@ export class OrderService {
       where: { id: orderId },
       include: {
         payment: { select: ORDER_PAYMENT_SELECT },
+        // Đánh giá đã viết cho đơn này, để giao diện biết sản phẩm nào còn chờ đánh giá.
+        reviews: { select: { id: true, productId: true, rating: true } },
         items: {
           include: {
             productVariant: {
