@@ -122,9 +122,15 @@ export class OrderController {
   @Patch(':id/status')
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN, Role.MANAGER)
-  @ApiOperation({ summary: 'Cập nhật trạng thái đơn hàng' })
-  updateStatus(@Param('id') id: string, @Body() dto: UpdateOrderDto) {
-    return this.orderService.updateStatus(id, dto);
+  @ApiOperation({
+    summary: 'Cập nhật trạng thái đơn hàng; hủy đơn bắt buộc có `note`',
+  })
+  updateStatus(
+    @CurrentActor() actor: Actor,
+    @Param('id') id: string,
+    @Body() dto: UpdateOrderDto,
+  ) {
+    return this.orderService.updateStatus(id, dto, actor);
   }
 
   @Post('checkout')

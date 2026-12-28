@@ -13,6 +13,7 @@ import {
   OrderStatus,
   PaymentStatus,
   PaymentMethod,
+  CancellationReason,
   CancellationStatus,
   ProductStatus,
   ShopStatus,
@@ -33,6 +34,10 @@ import {
 } from './checkout-errors';
 import { CancelOrderDto } from './dto/cancel.order.dto';
 import { ReviewCancellationDto } from './dto/review-cancellation.dto';
+import {
+  readOrderMoney,
+  settleCancelledOrder,
+} from '../payment/ledger/money-ledger';
 
 type TxClient = Prisma.TransactionClient;
 
@@ -43,7 +48,11 @@ const TRANSFER_NOT_CONFIRMED =
 const ORDER_PAYMENT_SELECT = {
   method: true,
   status: true,
+  settledVia: true,
 } satisfies Prisma.PaymentSelect;
+
+const REFUND_WINDOW_MS = 48 * 60 * 60 * 1000;
+const MAX_INT4 = 2_147_483_647n;
 
 const ALLOWED_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   [OrderStatus.PENDING]: [OrderStatus.PROCESSING, OrderStatus.CANCELLED],
@@ -516,12 +525,7 @@ export class OrderService {
         order.status === OrderStatus.PROCESSING) &&
       !order.cancellation;
 
-    const refundPreview = this.calculateRefundPreview(
-      new Date(),
-      order.totalPrice,
-      order.payment?.method,
-      order.payment?.status,
-    );
+    const refundPreview = await this.calculateRefund(this.prisma, order);
 
     return {
       canCancel,
@@ -603,13 +607,7 @@ export class OrderService {
           );
         }
 
-        const now = new Date();
-        const refund = this.calculateRefundPreview(
-          now,
-          order.totalPrice,
-          order.payment?.method,
-          order.payment?.status,
-        );
+        const refund = await this.calculateRefund(tx, order);
 
         const updatedOrder = await tx.order.update({
           where: { id: order.id },
@@ -623,6 +621,7 @@ export class OrderService {
             reasonCode: dto.reasonCode,
             reasonDetail: dto.reasonDetail?.trim() || null,
             evidenceUrls: dto.evidenceUrls ?? [],
+            status: CancellationStatus.APPROVED,
             refundAmount: refund.refundAmount,
             refundEtaAt: refund.refundEtaAt,
             refundWindowText: refund.refundWindowText,
@@ -630,6 +629,7 @@ export class OrderService {
         });
 
         await this.restoreOrderInventory(tx, order.items);
+        await settleCancelledOrder(tx, order.id, userId);
 
         return {
           message: 'Hủy đơn hàng thành công',
@@ -697,6 +697,11 @@ export class OrderService {
       }
     }
 
+    const cancelNote = dto.note?.trim();
+    if (dto.status === OrderStatus.CANCELLED && (!actor || !cancelNote)) {
+      throw new BadRequestException('Vui lòng nhập lý do hủy đơn');
+    }
+
     // Lần đọc trên (ngoài transaction) CHỈ dùng để trả 404/403 sớm. Mọi quyết định chuyển trạng
     // thái dưới đây dựa trên lần đọc lại SAU khi khóa dòng orders (PAYOUT-CANCEL-RACE, D1):
     // giữa lần đọc trên và lúc có khóa, đơn có thể đã được giao, đã vào đợt chi trả hoặc đã hủy.
@@ -750,8 +755,28 @@ export class OrderService {
       }
 
       // 6. Hủy đơn: hoàn kho trong CÙNG transaction (lỗi hoàn kho → rollback cả trạng thái).
-      if (dto.status === OrderStatus.CANCELLED) {
+      if (dto.status === OrderStatus.CANCELLED && actor && cancelNote) {
+        const refund = await this.calculateRefund(tx, current);
+        const cancellation = {
+          status: CancellationStatus.APPROVED,
+          adminNote: cancelNote,
+          refundAmount: refund.refundAmount,
+          refundEtaAt: refund.refundEtaAt,
+          refundWindowText: refund.refundWindowText,
+        };
+        await tx.orderCancellation.upsert({
+          where: { orderId },
+          create: {
+            ...cancellation,
+            orderId,
+            userId: actor.id,
+            reasonCode: CancellationReason.OTHER,
+            reasonDetail: cancelNote,
+          },
+          update: cancellation,
+        });
         await this.restoreOrderInventory(tx, current.items);
+        await settleCancelledOrder(tx, orderId, actor.id);
       }
 
       return tx.order.findUniqueOrThrow({ where: { id: orderId } });
@@ -807,18 +832,30 @@ export class OrderService {
     }
   }
 
-  private calculateRefundPreview(
-    now: Date,
-    totalPrice: number,
-    paymentMethod?: PaymentMethod,
-    paymentStatus?: PaymentStatus,
+  /** Số tiền sẽ hoàn khi hủy đơn: đúng số khách đã trả theo sổ, không phải tổng tiền của đơn. */
+  private async calculateRefund(
+    client: Pick<TxClient, '$queryRaw'>,
+    order: {
+      id: string;
+      payment: {
+        method: PaymentMethod;
+        status: PaymentStatus;
+        amount: number;
+      } | null;
+    },
   ) {
-    const isPaidOnline =
-      paymentStatus === PaymentStatus.SUCCESS &&
-      paymentMethod !== undefined &&
-      paymentMethod !== PaymentMethod.COD;
+    const money = await readOrderMoney(client, order.id);
+    const { payment } = order;
+    // Đơn xác nhận trước khi có sổ tiền: chưa có giao dịch nên lấy số đã được xác nhận.
+    const confirmedBeforeLedger =
+      money.proven === 0n &&
+      payment?.status === PaymentStatus.SUCCESS &&
+      payment.method !== PaymentMethod.COD;
+    const amount = confirmedBeforeLedger
+      ? BigInt(payment.amount)
+      : money.inUse + money.owed - money.refunded;
 
-    if (!isPaidOnline) {
+    if (amount === 0n) {
       return {
         refundRequired: false,
         refundAmount: 0,
@@ -826,15 +863,19 @@ export class OrderService {
         refundWindowText: 'Không phát sinh hoàn tiền',
       };
     }
-
-    const refundWindowHours = 48;
+    if (amount > MAX_INT4) {
+      throw new ConflictException(
+        'Số tiền cần hoàn quá lớn để hủy trực tiếp, vui lòng liên hệ hỗ trợ',
+      );
+    }
     return {
       refundRequired: true,
-      refundAmount: totalPrice,
-      refundEtaAt: new Date(now.getTime() + refundWindowHours * 60 * 60 * 1000),
+      refundAmount: Number(amount),
+      refundEtaAt: new Date(Date.now() + REFUND_WINDOW_MS),
       refundWindowText: 'Trong vòng 24 - 48 giờ làm việc',
     };
   }
+
   private async withOrderLock<T>(
     userId: string,
     work: (tx: TxClient) => Promise<T>,
@@ -881,6 +922,7 @@ export class OrderService {
   async approveCancellation(
     cancellationId: string,
     dto: ReviewCancellationDto,
+    actorId: string,
   ) {
     return this.prisma.$transaction(async (tx) => {
       // 1. Tìm đơn của yêu cầu (chưa khóa) chỉ để biết khóa dòng orders nào; order_id của một yêu
@@ -948,6 +990,8 @@ export class OrderService {
         throw new BadRequestException('Yêu cầu hủy đơn này đã được xử lý');
       }
 
+      const refund = await this.calculateRefund(tx, cancellation.order);
+
       // 5. Hoàn trả tồn kho cho từng biến thể, theo thứ tự khóa chung (compareByVariantId)
       // để không tạo vòng chờ với checkout đang trừ kho cùng các biến thể. Dùng chung
       // restoreStock với hủy đơn (cộng đủ số lượng; chỉ chặn tràn int4 → 409, rollback toàn bộ).
@@ -959,29 +1003,18 @@ export class OrderService {
         data: { status: OrderStatus.CANCELLED },
       });
 
-      // 7. Nếu đơn đã thanh toán thành công thì đánh dấu REFUNDED & refundedAt
-      const shouldRefund =
-        cancellation.order.payment?.status === PaymentStatus.SUCCESS;
-
-      if (shouldRefund && cancellation.order.payment) {
-        await tx.payment.update({
-          where: { id: cancellation.order.payment.id },
-          data: {
-            status: PaymentStatus.REFUNDED,
-            refundedAt: new Date(),
-          },
-        });
-      }
+      // 7. Ghi nghĩa vụ hoàn và đưa Payment về REFUND_PENDING hoặc CLOSED theo sổ tiền
+      await settleCancelledOrder(tx, cancellation.orderId, actorId);
 
       // 8. Cập nhật thông tin duyệt trên OrderCancellation (trạng thái đã là APPROVED từ bước 4)
       const updatedCancellation = await tx.orderCancellation.update({
         where: { id: cancellationId },
         data: {
           status: CancellationStatus.APPROVED,
-          refundAmount: shouldRefund ? cancellation.order.totalPrice : 0,
+          refundAmount: refund.refundAmount,
+          refundEtaAt: refund.refundEtaAt,
           refundWindowText:
-            dto.refundWindowText?.trim() ||
-            (shouldRefund ? '24-48 giờ làm việc' : null),
+            dto.refundWindowText?.trim() || refund.refundWindowText,
           adminNote: dto.adminNote?.trim() || null,
         },
       });
