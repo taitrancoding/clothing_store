@@ -43,6 +43,8 @@ async function bootstrap() {
   // setup swagger module
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('docs', app, document);
+  // Ctrl+C hoặc SIGTERM: ngừng nhận request mới, chờ request đang chạy rồi mới thoát.
+  app.enableShutdownHooks();
   await app.listen(process.env.PORT ?? 3000);
 
   console.log(
