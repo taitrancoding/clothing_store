@@ -3,6 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AddToCartDto } from './dto/add-to-cart.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
 import { Prisma } from '../../generated/prisma';
+import { PRODUCT_THUMBNAIL } from '../products/product-thumbnail';
 import {
   isRetryablePrismaError,
   handlePrismaError,
@@ -42,6 +43,7 @@ export class CartService {
                     name: true,
                     price: true,
                     slug: true,
+                    images: PRODUCT_THUMBNAIL,
                     shop: {
                       select: { id: true, name: true, slug: true, logo: true },
                     },

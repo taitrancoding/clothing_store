@@ -19,6 +19,7 @@ import {
   VariantStatus,
 } from '../../generated/prisma';
 import { InventoryService } from '../inventory/inventory.service';
+import { PRODUCT_THUMBNAIL } from '../products/product-thumbnail';
 import {
   isRetryablePrismaError,
   handlePrismaError,
@@ -345,7 +346,7 @@ export class OrderService {
           include: {
             productVariant: {
               include: {
-                product: { select: { name: true } },
+                product: { select: { name: true, images: PRODUCT_THUMBNAIL } },
                 color: true,
                 size: true,
               },
@@ -455,7 +456,7 @@ export class OrderService {
           include: {
             productVariant: {
               include: {
-                product: { select: { name: true } },
+                product: { select: { name: true, images: PRODUCT_THUMBNAIL } },
                 color: true,
                 size: true,
               },
