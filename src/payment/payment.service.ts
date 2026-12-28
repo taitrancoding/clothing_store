@@ -25,6 +25,7 @@ import {
 import { PayoutStatus } from '../../generated/prisma';
 import { CreatePayoutDto } from './dto/create-payout.dto';
 import { CompletePayoutDto } from './dto/complete-payout.dto';
+import { readOrderMoney } from './ledger/money-ledger';
 
 const PLATFORM_ACCOUNT_WHERE = {
   ownerType: BankAccountOwnerType.PLATFORM,
@@ -67,15 +68,6 @@ interface ReceivingAccount {
   accountNumber: string;
   accountName: string;
 }
-
-/** Cột nội bộ của snapshot, không trả ra API. */
-const RECEIVING_SNAPSHOT_OMIT = {
-  receivingBankAccountId: true,
-  receivingBankCode: true,
-  receivingAccountNumber: true,
-  receivingAccountName: true,
-  receivingSnapshotAt: true,
-} satisfies Prisma.PaymentOmit;
 
 /** Tài khoản đã phát trong QR đầu tiên của Payment; null khi Payment chưa có snapshot. */
 function snapshotAccount(payment: {
@@ -309,6 +301,7 @@ export class PaymentService {
     if (order.payment) {
       this.assertPaymentQrIssuable(order.payment);
     }
+    await this.assertMoneyStillDue(tx, order, method);
 
     // Đã có snapshot thì không bao giờ lấy tài khoản khác: khách có thể đã chuyển theo QR cũ.
     const issued = order.payment ? snapshotAccount(order.payment) : null;
@@ -420,6 +413,128 @@ export class PaymentService {
     };
   }
 
+  /** Không phát thêm mã khi tiền của đơn đã về đủ, và không để COD thu lại tiền đã chuyển khoản. */
+  private async assertMoneyStillDue(
+    tx: Prisma.TransactionClient,
+    order: { id: string; totalPrice: number; payment: object | null },
+    method: PaymentMethod,
+  ): Promise<void> {
+    const { inUse } = await readOrderMoney(tx, order.id);
+    if (inUse === 0n) {
+      return;
+    }
+    if (inUse >= BigInt(order.totalPrice)) {
+      throw new ConflictException(
+        'Sàn đã nhận đủ tiền của đơn này và đang kiểm tra, bạn không cần chuyển thêm',
+      );
+    }
+    if (method === PaymentMethod.COD && !order.payment) {
+      throw new ConflictException(
+        'Đơn hàng đã nhận một phần tiền chuyển khoản, không thể chọn thanh toán khi nhận hàng',
+      );
+    }
+  }
+
+  /**
+   * QR để khách COD chuyển khoản lúc nhận hàng. Không đổi phương thức khách đã chọn và không đổi
+   * trạng thái: đơn chỉ được tính đã trả khi tiền thật sự được ghi vào sổ.
+   */
+  async createCodTransferQr(actorId: string, orderId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const owned = await tx.$queryRaw<{ id: string }[]>(
+        Prisma.sql`SELECT id FROM orders WHERE id = ${orderId} AND "userId" = ${actorId} FOR UPDATE`,
+      );
+      if (owned.length === 0) {
+        throw new NotFoundException('Không tìm thấy đơn hàng');
+      }
+      const order = await tx.order.findUniqueOrThrow({
+        where: { id: orderId },
+        include: {
+          payment: {
+            include: { receivingBankAccount: { select: { bankName: true } } },
+          },
+        },
+      });
+      const { payment } = order;
+      if (order.status === OrderStatus.CANCELLED) {
+        throw new BadRequestException(
+          'Đơn hàng đã bị hủy, không thể thanh toán',
+        );
+      }
+      if (payment?.method !== PaymentMethod.COD || !payment.paymentCode) {
+        throw new ConflictException(
+          'Chỉ đơn thanh toán khi nhận hàng dùng được mã này',
+        );
+      }
+      this.assertPaymentQrIssuable(payment);
+      if (
+        order.status !== OrderStatus.SHIPPED &&
+        order.status !== OrderStatus.DELIVERED
+      ) {
+        throw new ConflictException(
+          'Bạn có thể chuyển khoản khi đơn đang được giao',
+        );
+      }
+      const money = await readOrderMoney(tx, orderId);
+      const due = BigInt(payment.amount) - money.inUse;
+      if (money.codInUse > 0n || due <= 0n) {
+        throw new ConflictException(
+          'Sàn đã nhận tiền của đơn này, bạn không cần chuyển khoản',
+        );
+      }
+
+      const issued = snapshotAccount(payment);
+      const issuing = issued ? null : await this.lockIssuingAccount(tx);
+      const account = issued ?? issuing?.account ?? null;
+      if (
+        !account ||
+        !hasReceivingAccountDetails(account) ||
+        !isValidAccountNumber(account.accountNumber)
+      ) {
+        throw new ServiceUnavailableException(
+          'Sàn chưa cấu hình tài khoản ngân hàng nhận thanh toán, vui lòng thử lại sau',
+        );
+      }
+      const accountNumber = normalizeAccountNumber(account.accountNumber);
+      if (issuing) {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            receivingBankAccountId: issuing.account.id,
+            receivingBankCode: account.bankCode,
+            receivingAccountNumber: accountNumber,
+            receivingAccountName: account.accountName,
+            receivingSnapshotAt: issuing.lockedAt,
+          },
+        });
+      }
+      const amount = Number(due);
+      return {
+        message: 'Lấy mã chuyển khoản cho đơn thành công',
+        data: {
+          paymentId: payment.id,
+          orderId,
+          amount,
+          transferContent: payment.paymentCode,
+          qrCodeUrl: buildVietQrUrl({
+            bankCode: account.bankCode,
+            accountNumber,
+            accountName: account.accountName,
+            amount,
+            addInfo: payment.paymentCode,
+          }),
+          uploadedQrImageUrl: null,
+          bankInfo: {
+            bankId: account.bankCode,
+            bankName: account.bankName,
+            accountNumber,
+            accountName: account.accountName,
+          },
+        },
+      };
+    });
+  }
+
   /**
    * Tài khoản sàn đang bật, giữ tới hết transaction: ADMIN không đổi được tài khoản cho tới khi snapshot
    * đã COMMIT. Khóa tên dùng chung với ADMIN lấy trước khóa dòng, vì chỉ khóa dòng thì gặp deadlock khi
@@ -468,132 +583,6 @@ export class PaymentService {
     if (payment.payoutId) {
       throw new ConflictException(
         'Không thể tạo mã thanh toán cho đơn hàng này, vui lòng liên hệ hỗ trợ',
-      );
-    }
-  }
-
-  // Giả lập webhook hoặc API admin xác nhận dược chuyển khoản
-  async confirmPayment(orderId: string, transactionNo?: string) {
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        const locked = await tx.$queryRaw<{ id: string }[]>(
-          Prisma.sql`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`,
-        );
-        if (locked.length === 0) {
-          throw new NotFoundException('Không tìm thấy đơn hàng');
-        }
-
-        const order = await tx.order.findUnique({
-          where: { id: orderId },
-          include: {
-            payment: true,
-            items: {
-              include: {
-                productVariant: {
-                  include: {
-                    product: {
-                      select: { shop: { select: { commissionRate: true } } },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        });
-
-        if (!order) {
-          throw new NotFoundException('Không tìm thấy đơn hàng');
-        }
-        if (order.status === OrderStatus.CANCELLED) {
-          throw new BadRequestException(
-            'Đơn hàng đã bị hủy, không thể xác nhận thanh toán',
-          );
-        }
-
-        // Kiểm tra trên dữ liệu vừa đọc lại SAU khóa `orders`: hai lần xác nhận đồng thời chạy lần
-        // lượt, lần sau thấy SUCCESS của lần trước và bị từ chối trước khi ghi bất cứ gì.
-        if (order.payment) {
-          this.assertPaymentConfirmable(order.payment);
-        }
-
-        const commissionRate =
-          order.items[0]?.productVariant?.product?.shop?.commissionRate ?? 0.05;
-        const split = calculateSplitAmounts(order.totalPrice, commissionRate);
-        const now = new Date();
-
-        const updatedPayment = order.payment
-          ? await tx.payment.update({
-              where: { orderId },
-              data: {
-                status: PaymentStatus.SUCCESS,
-                transactionNo:
-                  transactionNo?.trim() || order.payment.transactionNo,
-                commissionFee: split.commissionFee,
-                shopNetAmount: split.shopNetAmount,
-                paidAt: order.payment.paidAt ?? now,
-              },
-              omit: RECEIVING_SNAPSHOT_OMIT,
-            })
-          : await tx.payment.create({
-              data: {
-                orderId,
-                amount: order.totalPrice,
-                method: PaymentMethod.BANK_TRANSFER,
-                status: PaymentStatus.SUCCESS,
-                transactionNo: transactionNo?.trim() || null,
-                commissionFee: split.commissionFee,
-                shopNetAmount: split.shopNetAmount,
-                paidAt: now,
-              },
-              omit: RECEIVING_SNAPSHOT_OMIT,
-            });
-
-        if (order.status === OrderStatus.PENDING) {
-          await tx.order.update({
-            where: { id: orderId },
-            data: { status: OrderStatus.PROCESSING },
-          });
-        }
-
-        return {
-          message:
-            'Xác nhận thanh toán thành công, đơn hàng chuyển sang trạng thái chuẩn bị hàng',
-          data: updatedPayment,
-        };
-      });
-    } catch (error) {
-      if (
-        error instanceof BadRequestException ||
-        error instanceof NotFoundException ||
-        error instanceof ForbiddenException
-      ) {
-        throw error;
-      }
-      handlePrismaError(error);
-    }
-  }
-
-  /**
-   * Chỉ Payment PENDING, chưa nằm trong đợt chi trả, được xác nhận. Trạng thái khác trả 409 và
-   * không ghi gì: không đổi transactionNo, không tính lại phí, không đụng đợt chi trả.
-   */
-  private assertPaymentConfirmable(payment: {
-    status: PaymentStatus;
-    payoutId: string | null;
-  }): void {
-    if (payment.status === PaymentStatus.SUCCESS) {
-      throw new ConflictException(
-        'Thanh toán của đơn hàng này đã được xác nhận trước đó',
-      );
-    }
-    if (payment.status !== PaymentStatus.PENDING) {
-      throw new ConflictException(
-        `Thanh toán của đơn hàng đang ở trạng thái ${payment.status}, không thể xác nhận`,
-      );
-    }
-    if (payment.payoutId) {
-      throw new ConflictException(
-        'Khoản thanh toán của đơn này đã nằm trong đợt chi trả cho shop',
       );
     }
   }

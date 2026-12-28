@@ -25,6 +25,9 @@ import { ConfirmPaymentDto } from './dto/confirm-payment.dto';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { UpsertBankAccountDto } from './dto/upsert-bank-account.dto';
 import { PaymentService } from './payment.service';
+import { SaveRefundRecipientDto } from './ledger/ledger.dto';
+import { PaymentLedgerService } from './ledger/payment-ledger.service';
+import { RefundService } from './ledger/refund.service';
 import { CreatePayoutDto } from './dto/create-payout.dto';
 import { CompletePayoutDto } from './dto/complete-payout.dto';
 @ApiTags('Payments')
@@ -32,7 +35,11 @@ import { CompletePayoutDto } from './dto/complete-payout.dto';
 @UseGuards(JwtAuthGuard)
 @Controller('payments')
 export class PaymentController {
-  constructor(private readonly paymentService: PaymentService) {}
+  constructor(
+    private readonly paymentService: PaymentService,
+    private readonly ledger: PaymentLedgerService,
+    private readonly refunds: RefundService,
+  ) {}
 
   @Get('platform/bank-account')
   @UseGuards(RolesGuard)
@@ -81,21 +88,44 @@ export class PaymentController {
     return this.paymentService.createPayment(actor.id, dto.orderId, dto.method);
   }
 
+  @Post('orders/:orderId/cod-transfer-qr')
+  @ApiOperation({
+    summary: 'Khách COD lấy mã VietQR để chuyển khoản lúc nhận hàng',
+  })
+  createCodTransferQr(
+    @CurrentActor() actor: Actor,
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+  ) {
+    return this.paymentService.createCodTransferQr(actor.id, orderId);
+  }
+
+  @Put('orders/:orderId/refund-recipient')
+  @ApiOperation({ summary: 'Khách nhập tài khoản nhận tiền hoàn của đơn' })
+  saveRefundRecipient(
+    @CurrentActor() actor: Actor,
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+    @Body() dto: SaveRefundRecipientDto,
+  ) {
+    return this.refunds.saveRecipient(actor.id, orderId, dto);
+  }
+
   @Patch('confirm/:orderId')
   @UseGuards(RolesGuard)
   @Roles(Role.ADMIN)
   @ApiOperation({
-    summary: 'Admin giả lập webhook / xác nhận đã nhận tiền chuyển khoản',
+    summary:
+      'Admin xác nhận đã nhận đủ tiền của một đơn: ghi giao dịch vào sổ và phân bổ hết cho đơn',
   })
   @ApiConflictResponse({
     description:
-      'Payment không còn PENDING (đã SUCCESS, FAILED, REFUNDED) hoặc đã nằm trong đợt chi trả; không dữ liệu nào bị đổi',
+      'Payment không còn PENDING, đã nằm trong đợt chi trả, mã giao dịch đã được ghi, hoặc COD chưa giao; không dữ liệu nào bị đổi',
   })
   confirmPayment(
+    @CurrentActor() actor: Actor,
     @Param('orderId', new ParseUUIDPipe()) orderId: string,
     @Body() dto: ConfirmPaymentDto,
   ) {
-    return this.paymentService.confirmPayment(orderId, dto.transactionNo);
+    return this.ledger.confirmPayment(actor.id, orderId, dto);
   }
 
   @Get('shop/settlement-summary')
