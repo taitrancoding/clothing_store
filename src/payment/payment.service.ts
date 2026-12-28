@@ -17,6 +17,11 @@ import {
 import { handlePrismaError } from '../../prisma/prisma-error.util';
 import { UpsertBankAccountDto } from './dto/upsert-bank-account.dto';
 import { buildVietQrUrl, calculateSplitAmounts } from './vietqr.util';
+import {
+  PAYMENT_CODE_MAX_ATTEMPTS,
+  generatePaymentCode,
+  isPaymentCodeUniqueViolation,
+} from './payment-code';
 import { PayoutStatus } from '../../generated/prisma';
 import { CreatePayoutDto } from './dto/create-payout.dto';
 import { CompletePayoutDto } from './dto/complete-payout.dto';
@@ -138,9 +143,24 @@ export class PaymentService {
     }
   }
   async createPayment(actorId: string, orderId: string, method: PaymentMethod) {
-    return this.prisma.$transaction((tx) =>
-      this.createPaymentForOwnedOrder(tx, actorId, orderId, method),
-    );
+    // Lỗi unique làm hỏng transaction PostgreSQL đang mở, nên khi mã mới trùng thì chạy lại
+    // cả transaction (đã rollback) chứ không thử lại câu INSERT bên trong.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.prisma.$transaction((tx) =>
+          this.createPaymentForOwnedOrder(tx, actorId, orderId, method),
+        );
+      } catch (error) {
+        if (!isPaymentCodeUniqueViolation(error)) {
+          throw error;
+        }
+        if (attempt >= PAYMENT_CODE_MAX_ATTEMPTS) {
+          throw new ServiceUnavailableException(
+            'Không tạo được mã thanh toán, vui lòng thử lại sau',
+          );
+        }
+      }
+    }
   }
 
   private async createPaymentForOwnedOrder(
@@ -214,11 +234,11 @@ export class PaymentService {
     const accountNumber = platformAccount.accountNumber;
     const accountName = platformAccount.accountName;
 
-    const transferContent =
-      order.payment?.paymentCode ??
-      `TTDH ${order.id.replace(/-/g, '').substring(0, 8).toUpperCase()}`;
+    // Payment cũ giữ nguyên mã đã phát (kể cả dạng `TTDH …`), vì khách có thể đã chuyển theo mã đó.
+    const transferContent = order.payment?.paymentCode ?? generatePaymentCode();
 
-    const dynamicQrUrl =
+    // QR tĩnh do admin upload không chứa số tiền và mã, nên không dùng cho khách; COD không có QR.
+    const qrCodeUrl =
       method === PaymentMethod.BANK_TRANSFER
         ? buildVietQrUrl({
             bankCode: bankId,
@@ -228,12 +248,6 @@ export class PaymentService {
             addInfo: transferContent,
           })
         : null;
-
-    const qrCodeUrl =
-      platformAccount?.qrImageUrl ||
-      dynamicQrUrl ||
-      order.payment?.qrCodeUrl ||
-      null;
 
     const commissionRate =
       order.items[0]?.productVariant?.product?.shop?.commissionRate ?? 0.05;
@@ -276,7 +290,7 @@ export class PaymentService {
         amount: order.totalPrice,
         transferContent,
         qrCodeUrl,
-        uploadedQrImageUrl: platformAccount?.qrImageUrl ?? null,
+        uploadedQrImageUrl: null,
         bankInfo: {
           bankId,
           bankName,
