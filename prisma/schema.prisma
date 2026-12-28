@@ -33,6 +33,23 @@ model User {
   order Order[]
   reviews          Review[]
 
+  // Sổ tiền (S4.6, S4.7): người thao tác và chủ giao dịch
+  recordedReceipts      PaymentReceipt[]               @relation("ReceiptRecordedBy")
+  ownedReceipts         PaymentReceipt[]               @relation("ReceiptCustomer")
+  identifiedReceipts    PaymentReceipt[]               @relation("ReceiptIdentifiedBy")
+  voidedReceipts        PaymentReceipt[]               @relation("ReceiptVoidedBy")
+  allocatedAllocations  PaymentReceiptAllocation[]     @relation("AllocationAllocatedBy")
+  releasedAllocations   PaymentReceiptAllocation[]     @relation("AllocationReleasedBy")
+  overpaymentDecisions  PaymentOverpaymentAcceptance[]
+  createdLiabilities    RefundLiability[]
+  createdAdjustments    RefundLiabilityAdjustment[]    @relation("AdjustmentCreatedBy")
+  approvedAdjustments   RefundLiabilityAdjustment[]    @relation("AdjustmentApprovedBy")
+  paymentStatusChanges  PaymentStatusChange[]
+  submittedRecipients   RefundRecipient[]
+  initiatedRefunds      Refund[]                       @relation("RefundInitiatedBy")
+  settledRefunds        Refund[]                       @relation("RefundSettledBy")
+  returnRecordedRefunds Refund[]                       @relation("RefundReturnRecordedBy")
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -351,6 +368,11 @@ model Order {
   cancellation OrderCancellation?
   reviews      Review[]
 
+  receiptAllocations     PaymentReceiptAllocation[]
+  overpaymentAcceptances PaymentOverpaymentAcceptance[]
+  refundRecipients       RefundRecipient[]
+
+  @@unique([id, userId])
   @@index([userId])
   @@map("orders")
 }
@@ -452,6 +474,21 @@ enum PaymentStatus {
   SUCCESS
   FAILED
   REFUNDED
+  REFUND_PENDING
+  CLOSED // Đơn đã hủy, sàn không giữ và không nợ khách đồng nào
+}
+
+/// Tiền thật vào sàn bằng đường nào; khác với `method` là lựa chọn ban đầu của khách.
+enum SettlementChannel {
+  CUSTOMER_TRANSFER
+  COD_REMITTANCE
+}
+
+enum RefundStatus {
+  INITIATED
+  SUCCEEDED
+  FAILED
+  RETURNED
 }
 
 model Payment {
@@ -480,6 +517,10 @@ model Payment {
   receivingAccountNumber String?      @map("receiving_account_number")
   receivingAccountName   String?      @map("receiving_account_name")
   receivingSnapshotAt    DateTime?    @map("receiving_snapshot_at") @db.Timestamptz(3)
+
+  settledVia    SettlementChannel?    @map("settled_via")
+  statusChanges PaymentStatusChange[]
+  cutoverState  PaymentCutoverState?
 
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
@@ -513,6 +554,8 @@ model BankAccount {
   updatedAt DateTime     @updatedAt @map("updated_at")
   payouts   ShopPayout[]
   receivingPayments Payment[] @relation("PaymentReceivingAccount")
+  paymentReceipts   PaymentReceipt[]
+  sentRefunds       Refund[]
 
   @@index([ownerType])
   @@map("bank_accounts")
@@ -578,4 +621,236 @@ model Review {
   @@index([productId, createdAt])
   @@index([userId])
   @@map("reviews")
+}
+
+// ---- SỔ TIỀN (S4.6, S4.7) ----
+// CHECK, trigger và khóa nằm trong migration 20261228080200 → 080500; Prisma không mô tả được.
+
+/// Một dòng sao kê: tiền vào tài khoản sàn.
+model PaymentReceipt {
+  id                     String      @id
+  kind                   String // CUSTOMER_TRANSFER | COD_REMITTANCE
+  receivingBankAccountId String      @map("receiving_bank_account_id")
+  receivingBankAccount   BankAccount @relation(fields: [receivingBankAccountId], references: [id], onDelete: Restrict)
+  bankReference          String      @map("bank_reference")
+  referenceOccurrence    Int         @default(1) @map("reference_occurrence") @db.SmallInt
+  distinctFromReceiptId  String?     @map("distinct_from_receipt_id")
+  distinctEvidence       String?     @map("distinct_evidence")
+  amount                 BigInt
+  receivedAt             DateTime    @map("received_at") @db.Timestamptz(3)
+  recordedById           String      @map("recorded_by_id")
+  recordedAt             DateTime    @default(now()) @map("recorded_at") @db.Timestamptz(3)
+  requestId              String      @unique @map("request_id")
+  note                   String?
+  transferContent        String?     @map("transfer_content")
+  customerId             String?     @map("customer_id")
+  customerBasis          String?     @map("customer_basis") // PAYMENT_CODE | MANUAL
+  customerEvidence       String?     @map("customer_evidence")
+  customerIdentifiedById String?     @map("customer_identified_by_id")
+  customerIdentifiedAt   DateTime?   @map("customer_identified_at") @db.Timestamptz(3)
+  replacesReceiptId      String?     @unique @map("replaces_receipt_id")
+  voidedAt               DateTime?   @map("voided_at") @db.Timestamptz(3)
+  voidedById             String?     @map("voided_by_id")
+  voidReason             String?     @map("void_reason")
+
+  distinctFrom         PaymentReceipt?  @relation("ReceiptDistinctFrom", fields: [distinctFromReceiptId], references: [id], onDelete: Restrict)
+  distinctReceipts     PaymentReceipt[] @relation("ReceiptDistinctFrom")
+  replaces             PaymentReceipt?  @relation("ReceiptReplaces", fields: [replacesReceiptId], references: [id], onDelete: Restrict)
+  replacedBy           PaymentReceipt?  @relation("ReceiptReplaces")
+  recordedBy           User             @relation("ReceiptRecordedBy", fields: [recordedById], references: [id], onDelete: Restrict)
+  customer             User?            @relation("ReceiptCustomer", fields: [customerId], references: [id], onDelete: Restrict)
+  customerIdentifiedBy User?            @relation("ReceiptIdentifiedBy", fields: [customerIdentifiedById], references: [id], onDelete: Restrict)
+  voidedBy             User?            @relation("ReceiptVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+
+  allocations   PaymentReceiptAllocation[]
+  statusChanges PaymentStatusChange[]
+
+  @@unique([receivingBankAccountId, bankReference, referenceOccurrence], where: raw("voided_at IS NULL"), map: "payment_receipts_live_reference_key")
+  @@unique([receivingBankAccountId, bankReference, amount, receivedAt], where: raw("voided_at IS NULL"), map: "payment_receipts_live_statement_line_key")
+  @@index([receivingBankAccountId, receivedAt], map: "payment_receipts_account_received_at_idx")
+  @@map("payment_receipts")
+}
+
+/// Phần tiền của một giao dịch dùng cho một đơn. Gỡ phân bổ không làm giảm nghĩa vụ hoàn.
+model PaymentReceiptAllocation {
+  id            String    @id
+  receiptId     String    @map("receipt_id")
+  orderId       String    @map("order_id")
+  customerId    String    @map("customer_id")
+  amount        BigInt
+  reason        String
+  requestId     String    @map("request_id")
+  allocatedById String    @map("allocated_by_id")
+  allocatedAt   DateTime  @default(now()) @map("allocated_at") @db.Timestamptz(3)
+  releasedAt    DateTime? @map("released_at") @db.Timestamptz(3)
+  releasedById  String?   @map("released_by_id")
+  releaseReason String?   @map("release_reason")
+
+  receipt     PaymentReceipt @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  order       Order          @relation(fields: [orderId, customerId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict, map: "payment_receipt_allocations_order_owner_fkey")
+  allocatedBy User           @relation("AllocationAllocatedBy", fields: [allocatedById], references: [id], onDelete: Restrict)
+  releasedBy  User?          @relation("AllocationReleasedBy", fields: [releasedById], references: [id], onDelete: Restrict)
+
+  liabilities       RefundLiability[]
+  sourceAdjustment  RefundLiabilityAdjustment?
+
+  @@unique([requestId, orderId], map: "payment_receipt_allocations_request_key")
+  @@unique([receiptId, orderId], where: raw("released_at IS NULL"), map: "payment_receipt_allocations_live_key")
+  @@index([orderId])
+  @@map("payment_receipt_allocations")
+}
+
+model PaymentOverpaymentAcceptance {
+  id            String   @id
+  orderId       String   @map("order_id")
+  dueAmount     BigInt   @map("due_amount")
+  acceptedTotal BigInt   @map("accepted_total")
+  reason        String
+  requestId     String   @unique @map("request_id")
+  acceptedById  String   @map("accepted_by_id")
+  acceptedAt    DateTime @default(now()) @map("accepted_at") @db.Timestamptz(3)
+
+  order       Order             @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  acceptedBy  User              @relation(fields: [acceptedById], references: [id], onDelete: Restrict)
+  liabilities RefundLiability[]
+
+  @@index([orderId])
+  @@map("payment_overpayment_acceptances")
+}
+
+/// Số tiền sàn nợ khách. Không bao giờ sửa hay xóa.
+model RefundLiability {
+  id           String   @id
+  allocationId String   @map("allocation_id")
+  cause        String // ORDER_CANCELLED | PAID_AFTER_CANCEL | OVERPAYMENT | TRANSFER_REVERSED | DUPLICATE_SETTLEMENT
+  acceptanceId String?  @map("acceptance_id")
+  amount       BigInt
+  note         String?
+  createdById  String   @map("created_by_id")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  allocation  PaymentReceiptAllocation      @relation(fields: [allocationId], references: [id], onDelete: Restrict)
+  acceptance  PaymentOverpaymentAcceptance? @relation(fields: [acceptanceId], references: [id], onDelete: Restrict)
+  createdBy   User                          @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  adjustments RefundLiabilityAdjustment[]
+  refunds     Refund[]
+
+  @@index([allocationId])
+  @@map("refund_liabilities")
+}
+
+model RefundLiabilityAdjustment {
+  id             String   @id
+  liabilityId    String   @map("liability_id")
+  kind           String // TRANSFERRED_TO_ORDER | RECORDED_IN_ERROR
+  amount         BigInt
+  /// Khóa ngoại này là DEFERRABLE trong database: điều chỉnh được ghi trước phân bổ mới.
+  toAllocationId String?  @unique @map("to_allocation_id")
+  reason         String
+  evidence       String
+  requestId      String   @map("request_id")
+  createdById    String   @map("created_by_id")
+  approvedById   String?  @map("approved_by_id")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  liability    RefundLiability           @relation(fields: [liabilityId], references: [id], onDelete: Restrict)
+  toAllocation PaymentReceiptAllocation? @relation(fields: [toAllocationId], references: [id], onDelete: Restrict)
+  createdBy    User                      @relation("AdjustmentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy   User?                     @relation("AdjustmentApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+
+  @@unique([requestId, liabilityId], map: "refund_liability_adjustments_request_key")
+  @@index([liabilityId])
+  @@map("refund_liability_adjustments")
+}
+
+model PaymentStatusChange {
+  id                String        @id
+  seq               BigInt        @default(autoincrement())
+  paymentId         String        @map("payment_id")
+  fromStatus        PaymentStatus @map("from_status")
+  toStatus          PaymentStatus @map("to_status")
+  cause             String
+  receiptId         String?       @map("receipt_id")
+  receivedTotal     BigInt        @map("received_total")
+  refundOutstanding BigInt        @map("refund_outstanding")
+  note              String?
+  actorId           String        @map("actor_id")
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  refundId          String?       @map("refund_id")
+
+  payment Payment         @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  receipt PaymentReceipt? @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  actor   User            @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  refund  Refund?         @relation(fields: [refundId], references: [id], onDelete: Restrict)
+
+  @@unique([paymentId, seq])
+  @@map("payment_status_changes")
+}
+
+/// Danh sách đóng: Payment có từ trước khi có sổ tiền, chụp một lần trong migration 20261228080400.
+model PaymentCutoverState {
+  paymentId     String        @id @map("payment_id")
+  paymentStatus PaymentStatus @map("payment_status")
+  orderStatus   OrderStatus   @map("order_status")
+  capturedAt    DateTime      @default(now()) @map("captured_at") @db.Timestamptz(3)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@map("payment_cutover_states")
+}
+
+/// Tài khoản khách nhận tiền hoàn; mỗi lần sửa là một phiên bản mới.
+model RefundRecipient {
+  id            String    @id
+  orderId       String    @map("order_id")
+  customerId    String    @map("customer_id")
+  bankCode      String    @map("bank_code")
+  accountNumber String    @map("account_number")
+  accountHolder String    @map("account_holder")
+  submittedById String    @map("submitted_by_id")
+  submittedAt   DateTime  @default(now()) @map("submitted_at") @db.Timestamptz(3)
+  supersededAt  DateTime? @map("superseded_at") @db.Timestamptz(3)
+
+  order       Order    @relation(fields: [orderId, customerId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict, map: "refund_recipients_order_owner_fkey")
+  submittedBy User     @relation(fields: [submittedById], references: [id], onDelete: Restrict)
+  refunds     Refund[]
+
+  @@unique([orderId], where: raw("superseded_at IS NULL"), map: "refund_recipients_current_key")
+  @@map("refund_recipients")
+}
+
+/// Một lần chuyển tiền trả khách.
+model Refund {
+  id                   String       @id
+  liabilityId          String       @map("liability_id")
+  recipientId          String       @map("recipient_id")
+  sourceBankAccountId  String       @map("source_bank_account_id")
+  amount               BigInt
+  status               RefundStatus @default(INITIATED)
+  idempotencyKey       String       @unique @map("idempotency_key")
+  refundCode           String       @unique @map("refund_code")
+  initiatedById        String       @map("initiated_by_id")
+  initiatedAt          DateTime     @default(now()) @map("initiated_at") @db.Timestamptz(3)
+  bankReference        String?      @map("bank_reference")
+  transferredAt        DateTime?    @map("transferred_at") @db.Timestamptz(3)
+  proofKey             String?      @map("proof_key")
+  settledById          String?      @map("settled_by_id")
+  settledAt            DateTime?    @map("settled_at") @db.Timestamptz(3)
+  failureReason        String?      @map("failure_reason")
+  returnedReference    String?      @map("returned_reference")
+  returnedAt           DateTime?    @map("returned_at") @db.Timestamptz(3)
+  returnedRecordedById String?      @map("returned_recorded_by_id")
+
+  liability          RefundLiability       @relation(fields: [liabilityId], references: [id], onDelete: Restrict)
+  recipient          RefundRecipient       @relation(fields: [recipientId], references: [id], onDelete: Restrict)
+  sourceBankAccount  BankAccount           @relation(fields: [sourceBankAccountId], references: [id], onDelete: Restrict)
+  initiatedBy        User                  @relation("RefundInitiatedBy", fields: [initiatedById], references: [id], onDelete: Restrict)
+  settledBy          User?                 @relation("RefundSettledBy", fields: [settledById], references: [id], onDelete: Restrict)
+  returnedRecordedBy User?                 @relation("RefundReturnRecordedBy", fields: [returnedRecordedById], references: [id], onDelete: Restrict)
+  statusChanges      PaymentStatusChange[]
+
+  @@unique([sourceBankAccountId, bankReference], where: raw("bank_reference IS NOT NULL"), map: "refunds_bank_reference_key")
+  @@unique([sourceBankAccountId, returnedReference], where: raw("returned_reference IS NOT NULL"), map: "refunds_returned_reference_key")
+  @@index([liabilityId])
+  @@map("refunds")
 }
