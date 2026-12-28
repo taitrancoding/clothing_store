@@ -261,12 +261,6 @@ export class PaymentService {
           accountNumber,
           accountName,
         },
-        settlementPreview: {
-          grossAmount: order.totalPrice,
-          commissionRate,
-          commissionFee: payment.commissionFee,
-          shopNetAmount: payment.shopNetAmount,
-        },
       },
     };
   }
