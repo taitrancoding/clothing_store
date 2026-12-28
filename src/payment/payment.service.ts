@@ -213,6 +213,11 @@ export class PaymentService {
       );
     }
 
+    // Kiểm tra trên dữ liệu vừa đọc lại SAU khóa `orders`, trước khi đọc tài khoản sàn và ghi Payment.
+    if (order.payment) {
+      this.assertPaymentQrIssuable(order.payment);
+    }
+
     const platformAccount = await tx.bankAccount.findFirst({
       where: {
         ownerType: BankAccountOwnerType.PLATFORM,
@@ -259,14 +264,8 @@ export class PaymentService {
           data: {
             paymentCode: transferContent,
             qrCodeUrl,
-            commissionFee:
-              order.payment.status === PaymentStatus.SUCCESS
-                ? order.payment.commissionFee
-                : split.commissionFee,
-            shopNetAmount:
-              order.payment.status === PaymentStatus.SUCCESS
-                ? order.payment.shopNetAmount
-                : split.shopNetAmount,
+            commissionFee: split.commissionFee,
+            shopNetAmount: split.shopNetAmount,
           },
         })
       : await tx.payment.create({
@@ -299,6 +298,31 @@ export class PaymentService {
         },
       },
     };
+  }
+
+  /**
+   * Chỉ Payment PENDING, chưa nằm trong đợt chi trả, được phát lại mã và QR. Trạng thái khác trả 409
+   * và không ghi gì: không đổi mã, QR hay phí.
+   */
+  private assertPaymentQrIssuable(payment: {
+    status: PaymentStatus;
+    payoutId: string | null;
+  }): void {
+    if (payment.status === PaymentStatus.SUCCESS) {
+      throw new ConflictException(
+        'Đơn hàng này đã được thanh toán, không cần tạo mã thanh toán mới',
+      );
+    }
+    if (payment.status !== PaymentStatus.PENDING) {
+      throw new ConflictException(
+        `Thanh toán của đơn hàng đang ở trạng thái ${payment.status}, không thể tạo mã thanh toán`,
+      );
+    }
+    if (payment.payoutId) {
+      throw new ConflictException(
+        'Không thể tạo mã thanh toán cho đơn hàng này, vui lòng liên hệ hỗ trợ',
+      );
+    }
   }
 
   // Giả lập webhook hoặc API admin xác nhận dược chuyển khoản
