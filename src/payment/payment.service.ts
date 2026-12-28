@@ -4,6 +4,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -19,6 +20,21 @@ import { buildVietQrUrl, calculateSplitAmounts } from './vietqr.util';
 import { PayoutStatus } from '../../generated/prisma';
 import { CreatePayoutDto } from './dto/create-payout.dto';
 import { CompletePayoutDto } from './dto/complete-payout.dto';
+
+/** Các trường tài khoản sàn bắt buộc phải có giá trị để dựng QR và `bankInfo`. */
+function hasReceivingAccountDetails(account: {
+  bankCode: string;
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
+}): boolean {
+  return [
+    account.bankCode,
+    account.bankName,
+    account.accountNumber,
+    account.accountName,
+  ].every((value) => value.trim().length > 0);
+}
 
 @Injectable()
 export class PaymentService {
@@ -185,10 +201,18 @@ export class PaymentService {
       },
     });
 
-    const bankId = platformAccount?.bankCode ?? 'MB';
-    const bankName = platformAccount?.bankName ?? 'MB Bank';
-    const accountNumber = platformAccount?.accountNumber ?? '012345678';
-    const accountName = platformAccount?.accountName ?? 'CONG TY ECOMMERCE';
+    // Fail closed: không có tài khoản sàn ACTIVE đủ thông tin thì không phát hành QR/bankInfo
+    // và không ghi Payment.
+    if (!platformAccount || !hasReceivingAccountDetails(platformAccount)) {
+      throw new ServiceUnavailableException(
+        'Sàn chưa cấu hình tài khoản ngân hàng nhận thanh toán, vui lòng thử lại sau',
+      );
+    }
+
+    const bankId = platformAccount.bankCode;
+    const bankName = platformAccount.bankName;
+    const accountNumber = platformAccount.accountNumber;
+    const accountName = platformAccount.accountName;
 
     const transferContent =
       order.payment?.paymentCode ??
