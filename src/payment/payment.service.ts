@@ -26,6 +26,31 @@ import { PayoutStatus } from '../../generated/prisma';
 import { CreatePayoutDto } from './dto/create-payout.dto';
 import { CompletePayoutDto } from './dto/complete-payout.dto';
 
+const PLATFORM_ACCOUNT_WHERE = {
+  ownerType: BankAccountOwnerType.PLATFORM,
+  shopId: null,
+};
+
+/** Tài khoản đang bật trước, rồi tới tài khoản được sửa gần nhất. */
+const PLATFORM_ACCOUNT_ORDER: Prisma.BankAccountOrderByWithRelationInput[] = [
+  { isActive: 'desc' },
+  { updatedAt: 'desc' },
+];
+
+const PLATFORM_ACCOUNT_LOCK = 'platform-bank-account';
+
+type BankAccountIdentity = { bankCode: string; accountNumber: string };
+
+/** Cùng ngân hàng và cùng số tài khoản, không kể khoảng trắng, dấu chấm hay gạch (QĐ-19). */
+function isSameBankAccount(
+  a: BankAccountIdentity,
+  b: BankAccountIdentity,
+): boolean {
+  const key = ({ bankCode, accountNumber }: BankAccountIdentity) =>
+    `${bankCode.trim().toUpperCase()}:${accountNumber.replace(/[\s.-]/g, '')}`;
+  return key(a) === key(b);
+}
+
 /** Các trường tài khoản sàn bắt buộc phải có giá trị để dựng QR và `bankInfo`. */
 function hasReceivingAccountDetails(account: {
   bankCode: string;
@@ -47,10 +72,8 @@ export class PaymentService {
 
   async getPlatformBankAccount() {
     const account = await this.prisma.bankAccount.findFirst({
-      where: {
-        ownerType: BankAccountOwnerType.PLATFORM,
-        shopId: null,
-      },
+      where: PLATFORM_ACCOUNT_WHERE,
+      orderBy: PLATFORM_ACCOUNT_ORDER,
     });
 
     return {
@@ -59,32 +82,48 @@ export class PaymentService {
     };
   }
 
+  /**
+   * Đổi ngân hàng hoặc số tài khoản thì bật dòng khác (dòng mới, hoặc dòng cũ của chính tài khoản đó)
+   * và tắt dòng đang dùng, không ghi đè: khách có thể đã chuyển tiền theo QR của tài khoản cũ.
+   */
   async upsertPlatformBankAccount(dto: UpsertBankAccountDto) {
+    const payload = {
+      ...PLATFORM_ACCOUNT_WHERE,
+      bankCode: dto.bankCode.trim().toUpperCase(),
+      bankName: dto.bankName.trim(),
+      accountNumber: dto.accountNumber.trim(),
+      accountName: dto.accountName.trim(),
+      qrImageUrl: dto.qrImageUrl?.trim() || null,
+      isActive: dto.isActive ?? true,
+    };
+
     try {
-      const existing = await this.prisma.bankAccount.findFirst({
-        where: {
-          ownerType: BankAccountOwnerType.PLATFORM,
-          shopId: null,
-        },
+      const account = await this.prisma.$transaction(async (tx) => {
+        // Khóa theo tên vì lần cấu hình đầu tiên chưa có dòng nào để khóa bằng FOR UPDATE.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${PLATFORM_ACCOUNT_LOCK}))`;
+
+        const accounts = await tx.bankAccount.findMany({
+          where: PLATFORM_ACCOUNT_WHERE,
+          orderBy: PLATFORM_ACCOUNT_ORDER,
+        });
+        const target = accounts.find((item) =>
+          isSameBankAccount(item, payload),
+        );
+        const replacedIds = accounts
+          .filter((item) => item.isActive && item.id !== target?.id)
+          .map((item) => item.id);
+
+        if (replacedIds.length > 0) {
+          await tx.bankAccount.updateMany({
+            where: { id: { in: replacedIds } },
+            data: { isActive: false },
+          });
+        }
+
+        return target
+          ? tx.bankAccount.update({ where: { id: target.id }, data: payload })
+          : tx.bankAccount.create({ data: payload });
       });
-
-      const payload = {
-        ownerType: BankAccountOwnerType.PLATFORM,
-        shopId: null,
-        bankCode: dto.bankCode.trim().toUpperCase(),
-        bankName: dto.bankName.trim(),
-        accountNumber: dto.accountNumber.trim(),
-        accountName: dto.accountName.trim(),
-        qrImageUrl: dto.qrImageUrl?.trim() || null,
-        isActive: dto.isActive ?? true,
-      };
-
-      const account = existing
-        ? await this.prisma.bankAccount.update({
-            where: { id: existing.id },
-            data: payload,
-          })
-        : await this.prisma.bankAccount.create({ data: payload });
 
       return {
         message: 'Cập nhật tài khoản ngân hàng của sàn thành công',
