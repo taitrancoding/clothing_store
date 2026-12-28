@@ -39,6 +39,16 @@ const PLATFORM_ACCOUNT_ORDER: Prisma.BankAccountOrderByWithRelationInput[] = [
 
 const PLATFORM_ACCOUNT_LOCK = 'platform-bank-account';
 
+/** Bỏ khoảng trắng, dấu chấm và gạch ngang; ký tự khác giữ nguyên. */
+function normalizeAccountNumber(value: string): string {
+  return value.replace(/[\s.-]/g, '');
+}
+
+/** Số tài khoản nội địa: 6–30 chữ số sau chuẩn hóa. */
+function isValidAccountNumber(value: string): boolean {
+  return /^[0-9]{6,30}$/.test(normalizeAccountNumber(value));
+}
+
 type BankAccountIdentity = { bankCode: string; accountNumber: string };
 
 /** Cùng ngân hàng và cùng số tài khoản, không kể khoảng trắng, dấu chấm hay gạch (QĐ-19). */
@@ -47,7 +57,7 @@ function isSameBankAccount(
   b: BankAccountIdentity,
 ): boolean {
   const key = ({ bankCode, accountNumber }: BankAccountIdentity) =>
-    `${bankCode.trim().toUpperCase()}:${accountNumber.replace(/[\s.-]/g, '')}`;
+    `${bankCode.trim().toUpperCase()}:${normalizeAccountNumber(accountNumber)}`;
   return key(a) === key(b);
 }
 
@@ -96,7 +106,7 @@ function hasReceivingAccountDetails(account: ReceivingAccount): boolean {
   return [
     account.bankCode,
     account.bankName,
-    account.accountNumber,
+    normalizeAccountNumber(account.accountNumber),
     account.accountName,
   ].every((value) => value.trim().length > 0);
 }
@@ -122,11 +132,17 @@ export class PaymentService {
    * và tắt dòng đang dùng, không ghi đè: khách có thể đã chuyển tiền theo QR của tài khoản cũ.
    */
   async upsertPlatformBankAccount(dto: UpsertBankAccountDto) {
+    if (!isValidAccountNumber(dto.accountNumber)) {
+      throw new BadRequestException(
+        'Số tài khoản phải gồm 6–30 chữ số, có thể ngăn cách bằng khoảng trắng, dấu chấm hoặc gạch ngang',
+      );
+    }
+
     const payload = {
       ...PLATFORM_ACCOUNT_WHERE,
       bankCode: dto.bankCode.trim().toUpperCase(),
       bankName: dto.bankName.trim(),
-      accountNumber: dto.accountNumber.trim(),
+      accountNumber: normalizeAccountNumber(dto.accountNumber),
       accountName: dto.accountName.trim(),
       qrImageUrl: dto.qrImageUrl?.trim() || null,
       isActive: dto.isActive ?? true,
@@ -296,6 +312,11 @@ export class PaymentService {
 
     // Đã có snapshot thì không bao giờ lấy tài khoản khác: khách có thể đã chuyển theo QR cũ.
     const issued = order.payment ? snapshotAccount(order.payment) : null;
+    if (issued && !isValidAccountNumber(issued.accountNumber)) {
+      throw new ConflictException(
+        'Mã thanh toán của đơn hàng này gắn với số tài khoản không hợp lệ, vui lòng liên hệ hỗ trợ',
+      );
+    }
     const issuing =
       !issued && method === PaymentMethod.BANK_TRANSFER
         ? await this.lockIssuingAccount(tx)
@@ -317,7 +338,15 @@ export class PaymentService {
       );
     }
 
-    const { bankCode: bankId, bankName, accountNumber, accountName } = account;
+    if (issuing && !isValidAccountNumber(issuing.account.accountNumber)) {
+      throw new ServiceUnavailableException(
+        'Tài khoản ngân hàng nhận thanh toán của sàn chưa hợp lệ, vui lòng thử lại sau',
+      );
+    }
+
+    const { bankCode: bankId, bankName, accountName } = account;
+    // Dòng tài khoản hoặc snapshot lưu trước S4.1 có thể còn dấu phân cách; không sửa dữ liệu đã lưu.
+    const accountNumber = normalizeAccountNumber(account.accountNumber);
     const receivingSnapshot = issuing
       ? {
           receivingBankAccountId: issuing.account.id,
