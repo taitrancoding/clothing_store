@@ -51,13 +51,48 @@ function isSameBankAccount(
   return key(a) === key(b);
 }
 
-/** Các trường tài khoản sàn bắt buộc phải có giá trị để dựng QR và `bankInfo`. */
-function hasReceivingAccountDetails(account: {
+interface ReceivingAccount {
   bankCode: string;
   bankName: string;
   accountNumber: string;
   accountName: string;
-}): boolean {
+}
+
+/** Cột nội bộ của snapshot, không trả ra API. */
+const RECEIVING_SNAPSHOT_OMIT = {
+  receivingBankAccountId: true,
+  receivingBankCode: true,
+  receivingAccountNumber: true,
+  receivingAccountName: true,
+  receivingSnapshotAt: true,
+} satisfies Prisma.PaymentOmit;
+
+/** Tài khoản đã phát trong QR đầu tiên của Payment; null khi Payment chưa có snapshot. */
+function snapshotAccount(payment: {
+  receivingBankCode: string | null;
+  receivingAccountNumber: string | null;
+  receivingAccountName: string | null;
+  receivingBankAccount: { bankName: string } | null;
+}): ReceivingAccount | null {
+  const {
+    receivingBankAccount,
+    receivingBankCode: bankCode,
+    receivingAccountNumber: accountNumber,
+    receivingAccountName: accountName,
+  } = payment;
+  if (!receivingBankAccount || !bankCode || !accountNumber || !accountName) {
+    return null;
+  }
+  return {
+    bankCode,
+    bankName: receivingBankAccount.bankName,
+    accountNumber,
+    accountName,
+  };
+}
+
+/** Các trường tài khoản sàn bắt buộc phải có giá trị để dựng QR và `bankInfo`. */
+function hasReceivingAccountDetails(account: ReceivingAccount): boolean {
   return [
     account.bankCode,
     account.bankName,
@@ -219,7 +254,9 @@ export class PaymentService {
     const order = await tx.order.findUnique({
       where: { id: orderId },
       include: {
-        payment: true,
+        payment: {
+          include: { receivingBankAccount: { select: { bankName: true } } },
+        },
         items: {
           include: {
             productVariant: {
@@ -257,26 +294,39 @@ export class PaymentService {
       this.assertPaymentQrIssuable(order.payment);
     }
 
-    const platformAccount = await tx.bankAccount.findFirst({
-      where: {
-        ownerType: BankAccountOwnerType.PLATFORM,
-        shopId: null,
-        isActive: true,
-      },
-    });
+    // Đã có snapshot thì không bao giờ lấy tài khoản khác: khách có thể đã chuyển theo QR cũ.
+    const issued = order.payment ? snapshotAccount(order.payment) : null;
+    const issuing =
+      !issued && method === PaymentMethod.BANK_TRANSFER
+        ? await this.lockIssuingAccount(tx)
+        : null;
+    const account =
+      issued ??
+      issuing?.account ??
+      (method === PaymentMethod.COD
+        ? await tx.bankAccount.findFirst({
+            where: { ...PLATFORM_ACCOUNT_WHERE, isActive: true },
+          })
+        : null);
 
     // Fail closed: không có tài khoản sàn ACTIVE đủ thông tin thì không phát hành QR/bankInfo
     // và không ghi Payment.
-    if (!platformAccount || !hasReceivingAccountDetails(platformAccount)) {
+    if (!account || !hasReceivingAccountDetails(account)) {
       throw new ServiceUnavailableException(
         'Sàn chưa cấu hình tài khoản ngân hàng nhận thanh toán, vui lòng thử lại sau',
       );
     }
 
-    const bankId = platformAccount.bankCode;
-    const bankName = platformAccount.bankName;
-    const accountNumber = platformAccount.accountNumber;
-    const accountName = platformAccount.accountName;
+    const { bankCode: bankId, bankName, accountNumber, accountName } = account;
+    const receivingSnapshot = issuing
+      ? {
+          receivingBankAccountId: issuing.account.id,
+          receivingBankCode: bankId,
+          receivingAccountNumber: accountNumber,
+          receivingAccountName: accountName,
+          receivingSnapshotAt: issuing.lockedAt,
+        }
+      : {};
 
     // Payment cũ giữ nguyên mã đã phát (kể cả dạng `TTDH …`), vì khách có thể đã chuyển theo mã đó.
     const transferContent = order.payment?.paymentCode ?? generatePaymentCode();
@@ -301,6 +351,7 @@ export class PaymentService {
       ? await tx.payment.update({
           where: { id: order.payment.id },
           data: {
+            ...receivingSnapshot,
             paymentCode: transferContent,
             qrCodeUrl,
             commissionFee: split.commissionFee,
@@ -309,6 +360,7 @@ export class PaymentService {
         })
       : await tx.payment.create({
           data: {
+            ...receivingSnapshot,
             orderId,
             amount: order.totalPrice,
             method,
@@ -337,6 +389,31 @@ export class PaymentService {
         },
       },
     };
+  }
+
+  /**
+   * Tài khoản sàn đang bật, giữ FOR SHARE tới hết transaction: ADMIN không đổi được tài khoản này cho
+   * tới khi snapshot đã COMMIT. Nếu câu đầu phải chờ một lần đổi tài khoản, nó trả 0 dòng (dòng cũ vừa
+   * tắt, dòng mới chưa có trong snapshot của câu lệnh), nên đọc lại đúng một lần (N-15).
+   */
+  private async lockIssuingAccount(tx: Prisma.TransactionClient) {
+    const query = Prisma.sql`
+      SELECT id, clock_timestamp() AS "lockedAt" FROM bank_accounts
+       WHERE owner_type = 'PLATFORM' AND shop_id IS NULL AND is_active
+       ORDER BY updated_at DESC LIMIT 1 FOR SHARE`;
+    type Locked = { id: string; lockedAt: Date }[];
+
+    let [locked] = await tx.$queryRaw<Locked>(query);
+    if (!locked) {
+      [locked] = await tx.$queryRaw<Locked>(query);
+    }
+    if (!locked) {
+      return null;
+    }
+    const account = await tx.bankAccount.findUniqueOrThrow({
+      where: { id: locked.id },
+    });
+    return { account, lockedAt: locked.lockedAt };
   }
 
   /**
@@ -424,6 +501,7 @@ export class PaymentService {
                 shopNetAmount: split.shopNetAmount,
                 paidAt: order.payment.paidAt ?? now,
               },
+              omit: RECEIVING_SNAPSHOT_OMIT,
             })
           : await tx.payment.create({
               data: {
@@ -436,6 +514,7 @@ export class PaymentService {
                 shopNetAmount: split.shopNetAmount,
                 paidAt: now,
               },
+              omit: RECEIVING_SNAPSHOT_OMIT,
             });
 
         if (order.status === OrderStatus.PENDING) {

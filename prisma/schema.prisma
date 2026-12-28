@@ -472,6 +472,15 @@ model Payment {
   refundedAt    DateTime?   @map("refunded_at")
   payoutId      String?     @map("payout_id")
   payout        ShopPayout? @relation(fields: [payoutId], references: [id])
+
+  // Tài khoản sàn đã phát trong QR đầu tiên. Đủ cả 5 cột hoặc NULL cả 5 (CHECK); đã ghi thì không sửa (trigger).
+  receivingBankAccountId String?      @map("receiving_bank_account_id")
+  receivingBankAccount   BankAccount? @relation("PaymentReceivingAccount", fields: [receivingBankAccountId], references: [id], onDelete: Restrict)
+  receivingBankCode      String?      @map("receiving_bank_code")
+  receivingAccountNumber String?      @map("receiving_account_number")
+  receivingAccountName   String?      @map("receiving_account_name")
+  receivingSnapshotAt    DateTime?    @map("receiving_snapshot_at") @db.Timestamptz(3)
+
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 }
@@ -503,6 +512,7 @@ model BankAccount {
   createdAt DateTime     @default(now()) @map("created_at")
   updatedAt DateTime     @updatedAt @map("updated_at")
   payouts   ShopPayout[]
+  receivingPayments Payment[] @relation("PaymentReceivingAccount")
 
   @@index([ownerType])
   @@map("bank_accounts")
