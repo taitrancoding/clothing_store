@@ -458,7 +458,7 @@ model Payment {
   id            String        @id @default(uuid())
   orderId       String        @unique
   order         Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  amount        Float
+  amount        Int
   method        PaymentMethod @default(BANK_TRANSFER)
   status        PaymentStatus @default(PENDING)
   transactionNo String?
