@@ -168,9 +168,7 @@ export class PaymentService {
     }
 
     if (order.status === OrderStatus.CANCELLED) {
-      return new BadRequestException(
-        'Đơn hàng đã bị hủy, không thể thanh toán',
-      );
+      throw new BadRequestException('Đơn hàng đã bị hủy, không thể thanh toán');
     }
 
     if (order.payment && order.payment.method !== method) {
