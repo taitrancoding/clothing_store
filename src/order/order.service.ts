@@ -35,6 +35,15 @@ import { ReviewCancellationDto } from './dto/review-cancellation.dto';
 
 type TxClient = Prisma.TransactionClient;
 
+const TRANSFER_NOT_CONFIRMED =
+  'Đơn thanh toán chuyển khoản/QR chưa được xác nhận thanh toán thành công';
+
+/** Phần Payment trả ra API đơn hàng; không gồm snapshot tài khoản, mã, phí hay payout. */
+const ORDER_PAYMENT_SELECT = {
+  method: true,
+  status: true,
+} satisfies Prisma.PaymentSelect;
+
 const ALLOWED_ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   [OrderStatus.PENDING]: [OrderStatus.PROCESSING, OrderStatus.CANCELLED],
   [OrderStatus.PROCESSING]: [OrderStatus.SHIPPED, OrderStatus.CANCELLED],
@@ -331,6 +340,7 @@ export class OrderService {
     return this.prisma.order.findMany({
       where: whereCondition,
       include: {
+        payment: { select: ORDER_PAYMENT_SELECT },
         items: {
           include: {
             productVariant: {
@@ -440,6 +450,7 @@ export class OrderService {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: {
+        payment: { select: ORDER_PAYMENT_SELECT },
         items: {
           include: {
             productVariant: {
@@ -713,6 +724,7 @@ export class OrderService {
         );
       }
 
+      this.assertPaymentAllowsProcessing(dto.status, current.payment);
       this.assertPaymentAllowsShipping(dto.status, current.payment);
 
       // 4. Không hủy đơn mà khoản thanh toán đã nằm trong đợt chi trả cho shop.
@@ -741,6 +753,20 @@ export class OrderService {
 
       return tx.order.findUniqueOrThrow({ where: { id: orderId } });
     });
+  }
+
+  /** Chuyển khoản phải nhận được tiền trước khi shop chuẩn bị hàng; COD thu tiền khi giao. */
+  private assertPaymentAllowsProcessing(
+    targetStatus: OrderStatus,
+    payment: { method: PaymentMethod; status: PaymentStatus } | null,
+  ): void {
+    if (
+      targetStatus === OrderStatus.PROCESSING &&
+      payment?.method === PaymentMethod.BANK_TRANSFER &&
+      payment.status !== PaymentStatus.SUCCESS
+    ) {
+      throw new BadRequestException(TRANSFER_NOT_CONFIRMED);
+    }
   }
 
   private assertPaymentAllowsShipping(
@@ -774,9 +800,7 @@ export class OrderService {
     }
 
     if (payment.status !== PaymentStatus.SUCCESS) {
-      throw new BadRequestException(
-        'Đơn thanh toán chuyển khoản/QR chưa được xác nhận thanh toán thành công',
-      );
+      throw new BadRequestException(TRANSFER_NOT_CONFIRMED);
     }
   }
 
