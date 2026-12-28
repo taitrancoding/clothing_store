@@ -10,12 +10,18 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiConflictResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { Role, Roles } from '../auth/decorators/roles.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Actor } from '../users/identity/actor';
 import { CurrentActor } from '../users/identity/current-actor.decorator';
+import { ConfirmPaymentDto } from './dto/confirm-payment.dto';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { UpsertBankAccountDto } from './dto/upsert-bank-account.dto';
 import { PaymentService } from './payment.service';
@@ -81,11 +87,15 @@ export class PaymentController {
   @ApiOperation({
     summary: 'Admin giả lập webhook / xác nhận đã nhận tiền chuyển khoản',
   })
+  @ApiConflictResponse({
+    description:
+      'Payment không còn PENDING (đã SUCCESS, FAILED, REFUNDED) hoặc đã nằm trong đợt chi trả; không dữ liệu nào bị đổi',
+  })
   confirmPayment(
     @Param('orderId', new ParseUUIDPipe()) orderId: string,
-    @Body('transactionNo') transactionNo: string,
+    @Body() dto: ConfirmPaymentDto,
   ) {
-    return this.paymentService.confirmPayment(orderId, transactionNo);
+    return this.paymentService.confirmPayment(orderId, dto.transactionNo);
   }
 
   @Get('shop/settlement-summary')

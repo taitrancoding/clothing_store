@@ -302,7 +302,7 @@ export class PaymentService {
   }
 
   // Giả lập webhook hoặc API admin xác nhận dược chuyển khoản
-  async confirmPayment(orderId: string, transactionNo: string) {
+  async confirmPayment(orderId: string, transactionNo?: string) {
     try {
       return await this.prisma.$transaction(async (tx) => {
         const locked = await tx.$queryRaw<{ id: string }[]>(
@@ -337,6 +337,12 @@ export class PaymentService {
           throw new BadRequestException(
             'Đơn hàng đã bị hủy, không thể xác nhận thanh toán',
           );
+        }
+
+        // Kiểm tra trên dữ liệu vừa đọc lại SAU khóa `orders`: hai lần xác nhận đồng thời chạy lần
+        // lượt, lần sau thấy SUCCESS của lần trước và bị từ chối trước khi ghi bất cứ gì.
+        if (order.payment) {
+          this.assertPaymentConfirmable(order.payment);
         }
 
         const commissionRate =
@@ -391,6 +397,31 @@ export class PaymentService {
         throw error;
       }
       handlePrismaError(error);
+    }
+  }
+
+  /**
+   * Chỉ Payment PENDING, chưa nằm trong đợt chi trả, được xác nhận. Trạng thái khác trả 409 và
+   * không ghi gì: không đổi transactionNo, không tính lại phí, không đụng đợt chi trả.
+   */
+  private assertPaymentConfirmable(payment: {
+    status: PaymentStatus;
+    payoutId: string | null;
+  }): void {
+    if (payment.status === PaymentStatus.SUCCESS) {
+      throw new ConflictException(
+        'Thanh toán của đơn hàng này đã được xác nhận trước đó',
+      );
+    }
+    if (payment.status !== PaymentStatus.PENDING) {
+      throw new ConflictException(
+        `Thanh toán của đơn hàng đang ở trạng thái ${payment.status}, không thể xác nhận`,
+      );
+    }
+    if (payment.payoutId) {
+      throw new ConflictException(
+        'Khoản thanh toán của đơn này đã nằm trong đợt chi trả cho shop',
+      );
     }
   }
 
