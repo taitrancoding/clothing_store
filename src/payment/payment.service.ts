@@ -421,11 +421,13 @@ export class PaymentService {
   }
 
   /**
-   * Tài khoản sàn đang bật, giữ FOR SHARE tới hết transaction: ADMIN không đổi được tài khoản này cho
-   * tới khi snapshot đã COMMIT. Nếu câu đầu phải chờ một lần đổi tài khoản, nó trả 0 dòng (dòng cũ vừa
-   * tắt, dòng mới chưa có trong snapshot của câu lệnh), nên đọc lại đúng một lần (N-15).
+   * Tài khoản sàn đang bật, giữ tới hết transaction: ADMIN không đổi được tài khoản cho tới khi snapshot
+   * đã COMMIT. Khóa tên dùng chung với ADMIN lấy trước khóa dòng, vì chỉ khóa dòng thì gặp deadlock khi
+   * ADMIN đổi A → B → A. Đọc lại một lần (N-15) cho trường hợp dòng bị sửa ngoài luồng ADMIN.
    */
   private async lockIssuingAccount(tx: Prisma.TransactionClient) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtext(${PLATFORM_ACCOUNT_LOCK}))`;
+
     const query = Prisma.sql`
       SELECT id, clock_timestamp() AS "lockedAt" FROM bank_accounts
        WHERE owner_type = 'PLATFORM' AND shop_id IS NULL AND is_active
